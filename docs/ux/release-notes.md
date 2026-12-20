@@ -1,3 +1,7 @@
+# 2.2.20 Prepare Batch moves clips without backups
+
+Prepare Batch no longer creates backup copies, including when running older presets. Existing backups stay untouched. Cancellation and failure recovery still apply.
+
 # 2.2.13 Preserve batch starters and order Shuffle & Name by duration
 
 Prepare Batch now preserves existing filenames when refilling a `c_` folder. Only incoming clips are numbered from shortest to longest, skipping every occupied number, including existing MP4 names. Clips moved in earlier preparations keep their names on subsequent runs. Existing duplicate cleanup, source shuffles, backups and rollback still apply.

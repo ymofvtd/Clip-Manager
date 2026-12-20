@@ -80,8 +80,7 @@ internal static class BatchPreparationChecks
             {
                 beforeSeen = true;
                 Check(plan.SourceShuffle.All(c => Hash(c.Destination) == hashes[c.File.Path]),
-                    "All eligible source clips are physically shuffled before duplicate cleanup and backup");
-                Check(!File.Exists(Path.Combine(backup, "40.mp4")), "Batch backups start after the first source shuffle");
+                    "All eligible source clips are physically shuffled before duplicate cleanup");
             }
             if (message == "Source reshuffle completed.")
             {
@@ -90,12 +89,12 @@ internal static class BatchPreparationChecks
                     "Remaining source clips are physically shuffled again after target preparation");
             }
         } }, CancellationToken.None);
-        Check(beforeSeen && afterSeen && result.Contains("Moved and backed up: 2")
-            && result.Contains("Duplicates sent to Recycle Bin: 1"), "Prepare runs both source shuffles around duplicate refill, backup and moving");
-        Check(plan.Changes.All(c => Hash(c.Destination) == hashes[c.File.Path] && Hash(c.Backup!) == hashes[c.File.Path])
+        Check(beforeSeen && afterSeen && result.Contains("Moved: 2")
+            && result.Contains("Duplicates sent to Recycle Bin: 1"), "Prepare runs both source shuffles around duplicate refill and moving");
+        Check(plan.Changes.All(c => Hash(c.Destination) == hashes[c.File.Path])
             && File.ReadAllText(Path.Combine(backup, "30.mp4")) == "existing backup"
-            && plan.Changes.Single(c => Path.GetFileName(c.File.Path) == "30.mp4").Backup == Path.Combine(backup, "30__1.mp4"),
-            "Backups retain the original pre-shuffle filenames/content and safely suffix occupied names");
+            && Directory.GetFiles(backup).Length == 1,
+            "Moves preserve content and leave existing backups unchanged");
         Check(new[] { "1.mp4", "3.mp4" }.Select(p => ClipIdentifier.ReadIdentity(Path.Combine(destination, p), CancellationToken.None).Duration)
             .SequenceEqual(new[] { TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3) })
             && Hash(Path.Combine(destination, "long-starter.mp4")) == hashes[Path.Combine(source, "20.mp4")],
@@ -107,7 +106,7 @@ internal static class BatchPreparationChecks
         ReviewedInventory(root, write);
         RecursiveSources(root, write);
         RepeatedManualPreparation(root, write);
-        OptionalBackups(root, write);
+        NoBackups(root, write);
     }
 
     private static void PreserveStarterNames(string parent, Action<string, uint, byte> write)
@@ -125,7 +124,7 @@ internal static class BatchPreparationChecks
         for (int i = 0; i < durations.Length; i++)
             write(Path.Combine(source, $"clip-{i}{(i == 0 ? ".MP4" : ".mp4")}"), durations[i], (byte)(240 + i));
         var preset = new ActionPreset { Target = source, Destination = output, Selection = BatchSelection.AllVideos,
-            DurationMinutes = 1, CreateBackup = false };
+            DurationMinutes = 1 };
         PrepareBatchPlan Analyze() => PrepareBatchPlan.Analyze(preset, source, Extensions,
             new TestProgress(), CancellationToken.None, new RotateOrderRandom());
         List<PlannedFile> Existing() => Directory.GetFiles(destination).Select(p => PlannedFile.Read(p, CancellationToken.None)).ToList();
@@ -155,11 +154,11 @@ internal static class BatchPreparationChecks
             "Repeated refills preserve both original starters and clips moved by earlier preparations");
     }
 
-    private static void OptionalBackups(string parent, Action<string, uint, byte> write)
+    private static void NoBackups(string parent, Action<string, uint, byte> write)
     {
         foreach (string backupState in new[] { "absent", "existing", "occupied by file" })
         {
-            string root = Directory.CreateDirectory(Path.Combine(parent, "optional-backup-" + backupState)).FullName;
+            string root = Directory.CreateDirectory(Path.Combine(parent, "no-backup-" + backupState)).FullName;
             string source = Directory.CreateDirectory(Path.Combine(root, "source")).FullName;
             string output = Directory.CreateDirectory(Path.Combine(root, "output")).FullName;
             string destination = Directory.CreateDirectory(Path.Combine(output, "c_1")).FullName;
@@ -173,11 +172,11 @@ internal static class BatchPreparationChecks
             for (int i = 1; i <= 6; i++) write(Path.Combine(source, $"{i * 10}.mp4"), 30, (byte)(210 + i));
             File.Copy(Path.Combine(source, "20.mp4"), Path.Combine(destination, "starter.mp4"));
             var preset = new ActionPreset { Action = PresetAction.PrepareBatch, Target = source, Destination = output,
-                Selection = BatchSelection.Archives, DurationMinutes = 2, CreateBackup = false };
+                Selection = BatchSelection.Archives, DurationMinutes = 2 };
             PrepareBatchPlan Analyze() => PrepareBatchPlan.Analyze(preset, source, Extensions, new TestProgress(), CancellationToken.None, new RotateOrderRandom());
             var original = Snapshot(root);
             var plan = Analyze();
-            Check(!plan.CreateBackup && plan.Changes.Count > 0 && plan.Changes.All(c => c.Backup is null)
+            Check(plan.Changes.Count > 0
                 && plan.DuplicateGroups.Count > 0 && original.SequenceEqual(Snapshot(root)),
                 $"Backup disabled ({backupState}): analysis freezes moves and duplicate refill without backup paths or mutations");
             foreach (bool cancel in new[] { true, false })
@@ -202,11 +201,9 @@ internal static class BatchPreparationChecks
                 plan = Analyze();
             }
             var messages = new List<string>();
-            // Changing the editable preset cannot alter an already reviewed plan.
-            preset.CreateBackup = true;
             string result = plan.Execute(new TestProgress { OnMessage = messages.Add }, CancellationToken.None);
             Check(plan.Changes.All(c => Hash(c.Destination) == c.File.Hash) && result.Contains($"Moved: {plan.Changes.Count}")
-                && result.Contains("Backup: disabled") && !result.Contains("backed up")
+                && !result.Contains("backed up")
                 && !messages.Any(m => m.StartsWith("Backing up")),
                 $"Backup disabled ({backupState}): execution moves reviewed content and reports no backup work");
             Check(backupState == "absent" ? !Directory.Exists(backup) && !File.Exists(backup)
@@ -218,9 +215,9 @@ internal static class BatchPreparationChecks
         string adapterOutput = Directory.CreateDirectory(Path.Combine(parent, "no-backup-adapter-output")).FullName;
         write(Path.Combine(adapterSource, "10.mp4"), 30, 220);
         string adapterResult = ClipBatchPreparer.Prepare(adapterSource, adapterOutput, TimeSpan.FromMinutes(1), Extensions,
-            new TestProgress(), CancellationToken.None, createBackup: false);
+            new TestProgress(), CancellationToken.None);
         Check(File.Exists(Path.Combine(adapterOutput, "1.mp4")) && !Directory.Exists(Path.Combine(adapterSource, "Backup"))
-            && adapterResult.Contains("Backup: disabled"), "Prepare adapter honors the optional backup setting");
+            && adapterResult.Contains("Moved: 1"), "Prepare adapter moves without backups");
     }
 
     private static void ReviewedInventory(string root, Action<string, uint, byte> write)

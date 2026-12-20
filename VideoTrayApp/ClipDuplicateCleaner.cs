@@ -190,7 +190,7 @@ internal static class ClipDuplicateCleaner
         {
             ct.ThrowIfCancellationRequested();
             if (errors.Count > 0)
-                throw new IOException("Duplicate cleanup failed. Batch backup and moving have not started." +
+                throw new IOException("Duplicate cleanup failed. No batch clips have been moved." +
                     ClipIdentifier.FormatErrors(errors));
         }
         return $"{(cancelled ? "Operation cancelled." : "Operation completed.")}\n\n" +

@@ -28,7 +28,7 @@ internal sealed record PlannedFile(string Path, long Length, DateTime LastWrite,
         return file;
     }
 }
-internal sealed record PlannedChange(PlannedFile File, string Destination, string? Backup = null, TimeSpan? Duration = null);
+internal sealed record PlannedChange(PlannedFile File, string Destination, TimeSpan? Duration = null);
 
 // Renaming changes directory entries, so its review guard must not read video contents.
 // Keep content hashes in PlannedFile for workflows that depend on exact content identity.
@@ -168,7 +168,7 @@ internal sealed record PrepareBatchPlan(string Source, string Parent, BatchDesti
     ReadOnlyCollection<PlannedFile> Guards, TimeSpan StarterDuration, TimeSpan TotalDuration, int StarterCount,
     ReadOnlyCollection<string> StarterPaths, ReadOnlyDictionary<string, TimeSpan> Durations, ReadOnlyCollection<string> Extensions,
     ReadOnlyCollection<RenameChange> SourceShuffle, ReadOnlyCollection<RenameChange> RemainingShuffle,
-    BatchSelection? Selection, bool CreateBackup)
+    BatchSelection? Selection)
 {
     internal static PrepareBatchPlan Analyze(ActionPreset preset, string source, ISet<string> extensions,
         IOperationProgress progress, CancellationToken ct, Random? random = null)
@@ -178,7 +178,7 @@ internal sealed record PrepareBatchPlan(string Source, string Parent, BatchDesti
         var batch = BatchDestinationResolver.Resolve(preset, source);
         var candidates = ListCandidates(source, preset.Destination, batch.Path, preset.Selection, extensions, ct);
         return AnalyzeCandidates(source, preset.Destination, batch, TimeSpan.FromMinutes(preset.DurationMinutes),
-            candidates, extensions, progress, ct, random, preset.Selection, preset.CreateBackup);
+            candidates, extensions, progress, ct, random, preset.Selection);
     }
 
     private static List<string> ListCandidates(string source, string parent, string destination, BatchSelection selection,
@@ -198,14 +198,12 @@ internal sealed record PrepareBatchPlan(string Source, string Parent, BatchDesti
 
     internal static PrepareBatchPlan AnalyzeCandidates(string source, string parent, BatchDestination batch, TimeSpan limit,
         IEnumerable<string> paths, ISet<string> extensions, IOperationProgress progress, CancellationToken ct,
-        Random? random = null, BatchSelection? selection = null, bool createBackup = true)
+        Random? random = null, BatchSelection? selection = null)
     {
         source = Path.GetFullPath(source);
         parent = Path.GetFullPath(parent);
         ActionPreset.ValidateFolder(source);
         batch.Validate(source, parent);
-        string backupFolder = Path.Combine(source, "Backup");
-        if (createBackup && Directory.Exists(backupFolder)) ActionPreset.ValidateFolder(backupFolder);
         if (limit <= TimeSpan.Zero) throw new ArgumentException("Batch duration must be positive.");
         var candidates = paths.Where(VideoFiles.IsMp4).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase)
             .Order(StringComparer.OrdinalIgnoreCase).ToList();
@@ -254,22 +252,14 @@ internal sealed record PrepareBatchPlan(string Source, string Parent, BatchDesti
         // Reserve every existing entry, including starter MP4 filenames, across extensions.
         var occupied = batch.Create ? new HashSet<BigInteger>() : Directory.EnumerateFileSystemEntries(batch.Path)
             .Select(Path.GetFileNameWithoutExtension).Where(n => !string.IsNullOrEmpty(n) && n.All(char.IsAsciiDigit)).Select(n => BigInteger.Parse(n!)).ToHashSet();
-        var backups = new HashSet<string>(StringComparer.OrdinalIgnoreCase); BigInteger sequence = 1;
+        BigInteger sequence = 1;
         var changes = new List<PlannedChange>();
         foreach (string path in selected.OrderBy(Duration))
         {
             while (occupied.Contains(sequence)) sequence++;
             string target = Path.Combine(batch.Path, sequence + Path.GetExtension(path)); occupied.Add(sequence++);
             if (Directory.Exists(target) || File.Exists(target)) throw new IOException("Batch destination collision: " + target);
-            string? backup = null;
-            if (createBackup)
-            {
-                backup = Path.Combine(backupFolder, Path.GetFileName(path));
-                for (int suffix = 1; backups.Contains(backup) || File.Exists(backup) || Directory.Exists(backup); suffix++)
-                    backup = Path.Combine(backupFolder, Path.GetFileNameWithoutExtension(path) + "__" + suffix + Path.GetExtension(path));
-                backups.Add(backup);
-            }
-            changes.Add(new(guards[path], target, backup, Duration(path)));
+            changes.Add(new(guards[path], target, Duration(path)));
         }
         var selectedSet = selected.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var remaining = candidates.Where(p => !deleted.Contains(p) && !selectedSet.Contains(p)).ToList();
@@ -278,7 +268,7 @@ internal sealed record PrepareBatchPlan(string Source, string Parent, BatchDesti
         return new(source, parent, batch, changes.AsReadOnly(), groups.AsReadOnly(), guards.Values.ToList().AsReadOnly(), starterDuration,
             TimeSpan.FromTicks(starters.Concat(selected).Where(p => !deleted.Contains(p)).Sum(p => Duration(p).Ticks)), starters.Count,
             starters.AsReadOnly(), new(durations), extensions.ToList().AsReadOnly(), sourceShuffle.AsReadOnly(),
-            remainingShuffle.AsReadOnly(), selection, createBackup);
+            remainingShuffle.AsReadOnly(), selection);
     }
 
     private static void Shuffle(List<string> paths, Random random, CancellationToken ct)
@@ -310,7 +300,6 @@ internal sealed record PrepareBatchPlan(string Source, string Parent, BatchDesti
     private string ExecuteCore(IOperationProgress progress, CancellationToken ct)
     {
         Batch.Validate(Source, Parent);
-        if (CreateBackup && Directory.Exists(Path.Combine(Source, "Backup"))) ActionPreset.ValidateFolder(Path.Combine(Source, "Backup"));
         if (Selection is { } selection && !SourceShuffle.Select(c => c.File.Path).ToHashSet(StringComparer.OrdinalIgnoreCase)
             .SetEquals(ListCandidates(Source, Parent, Batch.Path, selection, Extensions.ToHashSet(StringComparer.OrdinalIgnoreCase), ct)))
             throw new IOException("The reviewed source videos changed. Analyze again before preparing the batch.");
@@ -319,9 +308,8 @@ internal sealed record PrepareBatchPlan(string Source, string Parent, BatchDesti
             throw new IOException("The reviewed starter folder's videos changed. Analyze again before preparing the batch: " + Batch.Path);
         foreach (var guard in Guards) guard.Verify(ct);
         foreach (var change in Changes)
-            if (Directory.Exists(change.Destination) || File.Exists(change.Destination)
-                || change.Backup is not null && (File.Exists(change.Backup) || Directory.Exists(change.Backup)))
-                throw new IOException("A reviewed move or backup destination is now occupied: " + change.Destination);
+            if (Directory.Exists(change.Destination) || File.Exists(change.Destination))
+                throw new IOException("A reviewed move destination is now occupied: " + change.Destination);
         progress.SetIndeterminate("Shuffling source filenames before preparing batch...");
         new RenamePlan(SourceShuffle).Apply(progress, ct);
         var preparedPaths = SourceShuffle.ToDictionary(c => c.File.Path, c => c.Destination, StringComparer.OrdinalIgnoreCase);
@@ -336,16 +324,11 @@ internal sealed record PrepareBatchPlan(string Source, string Parent, BatchDesti
         var duplicates = new DuplicateClipResult(DuplicateGroups.Select(g => new DuplicateClipGroup(g.Identity,
             PreparedPath(g.Keep), g.Duplicates.Select(PreparedPath).ToList())).ToList(), []);
         ClipDuplicateCleaner.Apply(duplicates, progress, ct, stopBatchOnError: true);
-        if (CreateBackup && Changes.Count > 0) OperationTransaction.CreateDirectory(Path.Combine(Source, "Backup"));
         int moved = 0;
         foreach (var change in Changes)
         {
             ct.ThrowIfCancellationRequested();
-            if (change.Backup is not null)
-                progress.Report(moved, Changes.Count, $"Backing up {Path.GetFileName(change.File.Path)}...");
             (change.File with { Path = PreparedPath(change.File.Path) }).Verify(ct);
-            if (change.Backup is { } backup)
-                OperationTransaction.Copy(PreparedPath(change.File.Path), backup);
             progress.Report(moved++, Changes.Count, $"Moving {Path.GetFileName(change.File.Path)}...");
         }
         var targetRenames = Changes.Select(change =>
@@ -369,9 +352,7 @@ internal sealed record PrepareBatchPlan(string Source, string Parent, BatchDesti
         progress.SetIndeterminate("Reshuffling remaining source filenames after preparing batch...");
         new RenamePlan(remainingRenames.AsReadOnly()).Apply(progress, ct);
         progress.SetIndeterminate("Source reshuffle completed.");
-        string movedSummary = CreateBackup ? $"Moved and backed up: {moved}" : $"Moved: {moved}";
-        string backupSummary = CreateBackup ? Path.Combine(Source, "Backup") : "disabled";
-        return $"{movedSummary}\nDuplicates sent to Recycle Bin: {duplicates.DuplicateCount}\nBatch: {Batch.Path}\nBackup: {backupSummary}\nSource reshuffled before preparation: {SourceShuffle.Count}; after preparation: {RemainingShuffle.Count}.\nIncoming clips numbered shortest to longest; existing starter filenames preserved. Reviewed selection and destinations were used.";
+        return $"Moved: {moved}\nDuplicates sent to Recycle Bin: {duplicates.DuplicateCount}\nBatch: {Batch.Path}\nSource reshuffled before preparation: {SourceShuffle.Count}; after preparation: {RemainingShuffle.Count}.\nIncoming clips numbered shortest to longest; existing starter filenames preserved. Reviewed selection and destinations were used.";
     }
 }
 

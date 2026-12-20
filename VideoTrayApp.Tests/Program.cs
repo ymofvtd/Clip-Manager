@@ -200,23 +200,22 @@ try
         OnMessage = message =>
         {
             if (message == "Checking prepared batch for duplicates...") batchScans++;
-            if (message.StartsWith("Backing up "))
+            if (message.StartsWith("Moving "))
             {
                 Check(batchScans >= 2 && !File.Exists(Path.Combine(batchSource, "20.mp4"))
                     && !File.Exists(Path.Combine(batchSource, "30.mp4")),
-                    "Backup starts only after cleanup, refill and a duplicate-free scan");
+                    "Moving starts only after cleanup, refill and a duplicate-free scan");
             }
         }
     };
     string batchResult = ClipBatchPreparer.Prepare(batchSource, batchDestination, TimeSpan.FromSeconds(6),
         extensions, batchProgress, CancellationToken.None, ".mp4", new PreserveOrderRandom());
-    Check(batchResult.Contains("Moved and backed up: 3") && batchResult.Contains("Duplicates sent to Recycle Bin: 2")
+    Check(batchResult.Contains("Moved: 3") && batchResult.Contains("Duplicates sent to Recycle Bin: 2")
         && Directory.GetFiles(batchDestination).Select(Path.GetFileName).Order().SequenceEqual(["1.mp4", "2.mp4", "3.mp4"]),
         "Batch refills duration freed by duplicates and moves only unique numbered clips");
     Check(File.Exists(Path.Combine(batchSource, "60.mp4")) && File.Exists(unnumbered)
-        && File.Exists(Path.Combine(batchBackup, "10.mp4")) && File.Exists(Path.Combine(batchBackup, "10__1.mp4"))
-        && !File.Exists(Path.Combine(batchBackup, "20.mp4")),
-        "Unselected clips and existing backups are preserved; only final unique clips get new backups");
+        && File.Exists(Path.Combine(batchBackup, "10.mp4")) && Directory.GetFiles(batchBackup).Length == 1,
+        "Unselected clips and existing backups are preserved without creating new backups");
 
     string refillSource = Directory.CreateDirectory(Path.Combine(root, "refill-source")).FullName;
     string refillDestination = Directory.CreateDirectory(Path.Combine(root, "refill-destination")).FullName;
@@ -244,7 +243,7 @@ try
     File.Copy(Path.Combine(exhaustedSource, "10.mp4"), Path.Combine(exhaustedSource, "20.mp4"));
     string exhausted = ClipBatchPreparer.Prepare(exhaustedSource, exhaustedDestination, TimeSpan.FromSeconds(10),
         extensions, progress, CancellationToken.None, ".mp4", new PreserveOrderRandom());
-    Check(exhausted.Contains("Moved and backed up: 1") && Directory.GetFiles(exhaustedDestination).Length == 1,
+    Check(exhausted.Contains("Moved: 1") && Directory.GetFiles(exhaustedDestination).Length == 1,
         "Exhausted source completes with a smaller duplicate-free batch");
 
     string failedSource = Directory.CreateDirectory(Path.Combine(root, "failed-source")).FullName;
@@ -272,7 +271,7 @@ try
     catch (IOException) { cleanupFailed = true; }
     Check(cleanupFailed && !Directory.Exists(Path.Combine(failedSource, "Backup"))
         && Directory.GetFiles(failedDestination).Length == 0 && Directory.GetFiles(failedSource).Length == 2,
-        "Cleanup verification failure stops before backup or moving without retrying indefinitely");
+        "Cleanup verification failure stops before moving without retrying indefinitely");
 
     File.Copy(Path.Combine(failedSource, "10.mp4"), Path.Combine(failedSource, "20.mp4"), overwrite: true);
     using var batchCts = new CancellationTokenSource();
@@ -289,7 +288,7 @@ try
     catch (OperationCanceledException) { batchCancelled = true; }
     Check(batchCancelled && File.Exists(Path.Combine(failedSource, "10.mp4"))
         && !Directory.Exists(Path.Combine(failedSource, "Backup")) && Directory.GetFiles(failedDestination).Length == 0,
-        "Cancellation after recycling stops batch preparation before backup and moving");
+        "Cancellation after recycling stops batch preparation before moving");
     bool invalidDestination = false;
     try
     {
@@ -310,7 +309,7 @@ try
     catch (Exception ex) when (ex is not OperationCanceledException) { unreadableBatch = true; }
     Check(unreadableBatch && !Directory.Exists(Path.Combine(invalidSource, "Backup"))
         && Directory.GetFiles(invalidDest).Length == 0 && File.Exists(Path.Combine(invalidSource, "10.mp4")),
-        "Unreadable clips stop preparation before backup and moving");
+        "Unreadable clips stop preparation before moving");
 
     string collisionSource = Directory.CreateDirectory(Path.Combine(root, "collision-source")).FullName;
     string collisionDest = Directory.CreateDirectory(Path.Combine(root, "collision-dest")).FullName;
@@ -319,7 +318,7 @@ try
     var collisionIdentity = ClipIdentifier.ReadIdentity(Path.Combine(collisionDest, "10.mp4"), CancellationToken.None);
     string collision = ClipBatchPreparer.Prepare(collisionSource, collisionDest, TimeSpan.FromSeconds(6),
         extensions, progress, CancellationToken.None, ".mp4", new PreserveOrderRandom());
-    Check(collision.Contains("Moved and backed up: 1") && File.Exists(Path.Combine(collisionDest, "1.mp4"))
+    Check(collision.Contains("Moved: 1") && File.Exists(Path.Combine(collisionDest, "1.mp4"))
         && !File.Exists(Path.Combine(collisionSource, "10.mp4"))
         && ClipIdentifier.ReadIdentity(Path.Combine(collisionDest, "10.mp4"), CancellationToken.None) == collisionIdentity,
         "An original filename collision preserves the starter name and content while numbering the incoming clip");
@@ -348,9 +347,9 @@ try
         && File.ReadAllBytes(Path.Combine(orderedDest, "2.txt")).SequenceEqual(existingOrdered["2.txt"])
         && Directory.Exists(Path.Combine(orderedDest, "3.mp4")),
         "Existing clips retain their names and content while all occupied numbers are skipped");
-    Check(orderedCandidates.All(path => File.Exists(Path.Combine(orderedSource, "Backup", Path.GetFileName(path))))
+    Check(!Directory.Exists(Path.Combine(orderedSource, "Backup"))
         && Directory.GetFiles(orderedSource).Length == 0,
-        "Duration numbering backs up every selected clip under its original filename");
+        "Duration numbering moves selected clips without backups");
 
     string shuffleSource = Directory.CreateDirectory(Path.Combine(root, "shuffle-source")).FullName;
     string shuffleDest = Directory.CreateDirectory(Path.Combine(root, "shuffle-destination")).FullName;
@@ -380,13 +379,13 @@ try
     string shuffled = ClipBatchPreparer.Prepare(shuffleSource, shuffleDest, TimeSpan.FromSeconds(6),
         extensions, shuffleProgress, CancellationToken.None, ".mp4", shuffleRandom);
     Check(shuffleScans == 2 && shuffles == 1 && shuffleRandom.Calls == 3
-        && shuffled.Contains("Moved and backed up: 2") && shuffled.Contains("Duplicates sent to Recycle Bin: 1")
+        && shuffled.Contains("Moved: 2") && shuffled.Contains("Duplicates sent to Recycle Bin: 1")
         && Directory.GetFiles(shuffleDest).Select(Path.GetFileName).Order().SequenceEqual(["1.mp4", "2.mp4", "existing.mp4"]),
         "Batch selection and duplicate refill follow the same shuffled source order before numbering incoming clips");
     Check(ClipIdentifier.ReadIdentity(Path.Combine(shuffleSource, "40.mp4"), CancellationToken.None) == remainingIdentity
         && File.Exists(Path.Combine(shuffleSource, "unnumbered.mp4")) && File.Exists(Path.Combine(shuffleNested, "50.mp4"))
-        && Directory.GetFiles(Path.Combine(shuffleSource, "Backup")).Select(Path.GetFileName).Order().SequenceEqual(["30.mp4", "40.mp4"]),
-        "Shuffle changes the remaining source filename while preserving content, selection exclusions and original backup names");
+        && !Directory.Exists(Path.Combine(shuffleSource, "Backup")),
+        "Shuffle changes the remaining source filename while preserving content and selection exclusions without creating backups");
 
     using var shuffleCts = new CancellationTokenSource();
     var cancelShuffleProgress = new TestProgress
@@ -402,7 +401,7 @@ try
     catch (OperationCanceledException) { shuffleCancelled = true; }
     Check(shuffleCancelled && File.Exists(Path.Combine(shuffleSource, "40.mp4"))
         && Directory.GetFiles(shuffleDest).Length == 3,
-        "Cancellation during shuffle stops before cleanup, backup or moving");
+        "Cancellation during shuffle stops before cleanup or moving");
     ArchiveChecks.Run(root, WriteMp4);
     DuplicationChecks.Run(root, WriteMp4);
     MainWindowChecks.Run(root, WriteMp4);

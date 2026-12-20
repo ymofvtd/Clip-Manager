@@ -842,7 +842,7 @@ namespace VideoTrayApp
         }
 
         //
-        // Prepare, recycle duplicates and refill before backing up and moving the final batch.
+        // Prepare, recycle duplicates and refill before moving the final batch.
         //
         private string BatchNumberedVideos(string sourceFolder, string destinationFolder, TimeSpan durationLimit,
             IOperationProgress progress, CancellationToken cancellationToken)

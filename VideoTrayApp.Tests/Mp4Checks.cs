@@ -70,7 +70,7 @@ internal static class Mp4Checks
         ClipBatchPreparer.Prepare(source, batchDestination, TimeSpan.FromSeconds(2), extensions, progress, ct,
             candidates: [reference, Path.Combine(source, "ignored.mov")]);
         Check(Directory.GetFiles(batchDestination).Length == 1 && Directory.GetFiles(batchDestination).All(VideoFiles.IsMp4)
-            && !File.Exists(Path.Combine(source, "Backup", "ignored.mov")), "Legacy Prepare Batch filters explicit candidates before backup and moving");
+            && !File.Exists(Path.Combine(source, "Backup", "ignored.mov")), "Legacy Prepare Batch filters explicit candidates before moving");
         Check(untouched.All(item => File.ReadAllBytes(item.Key).SequenceEqual(item.Value)), "Mixed-format operations leave all non-MP4 content untouched");
     }
 
