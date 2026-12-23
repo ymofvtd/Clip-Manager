@@ -1,3 +1,9 @@
+# 2.2.22 Number archived clips by creation time
+
+Stop the archive route and click **Number by creation time…** next to **Preserve original filename**. Choose a single month or all months and review the new filenames before confirming. Each month starts at `1.mp4` for the earliest embedded MP4 creation time. Windows file dates are ignored. Clips with missing dates or dates outside their folder’s month stay in place.
+
+The archive catalog follows the renamed clips. New copies still use the route’s naming preference. Run the button again to include new arrivals and update the order.
+
 # 2.2.21 Archive by creation month
 
 Archive now puts new verified copies in `YYYY-MM` folders using the embedded MP4 creation timestamp in local time. Filesystem and copy dates are ignored. New clips without a usable date go into `Unknown date`. **Catalog month** filters all pages by the same date.

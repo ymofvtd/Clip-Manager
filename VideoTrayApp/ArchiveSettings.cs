@@ -73,8 +73,10 @@ internal static class ArchivePaths
         embedded?.ToLocalTime().ToString("yyyy-MM", CultureInfo.InvariantCulture) ?? UnknownMonth;
 
     internal static bool IsMonthName(string? name) =>
-        string.Equals(name, UnknownMonth, StringComparison.OrdinalIgnoreCase)
-        || DateOnly.TryParseExact(name, "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+        string.Equals(name, UnknownMonth, StringComparison.OrdinalIgnoreCase) || IsDatedMonth(name);
+
+    internal static bool IsDatedMonth(string? name) =>
+        DateOnly.TryParseExact(name, "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
 
     internal static string MonthFolder(string destination, DateTimeOffset? embedded)
     {

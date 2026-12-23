@@ -367,7 +367,8 @@ internal static class UxChecks
                 Check(finalWorker.Settings.PreserveOriginalName && File.Exists(Path.Combine(finalArchive, "Unknown date", "export.mp4")),
                     "The Archive filename checkbox controls the actual filename of verified copies");
                 var organize = Descendants(archivePage).OfType<Button>().Single(b => b.Text == "Organize by month…");
-                Check(!organize.Enabled, "A running route cannot reorganize its archive");
+                var numberClips = Descendants(archivePage).OfType<Button>().Single(b => b.Text == "Number by creation time…");
+                Check(!organize.Enabled && !numberClips.Enabled, "A running route cannot reorganize or renumber its archive");
                 routePicker.SelectedIndex = 0;
                 Check(!preserveArchiveNames.Checked, "Switching to the first route restores its own filename preference");
                 Descendants(archivePage).OfType<Button>().Single(b => b.Text == "Pause").PerformClick();
@@ -417,8 +418,40 @@ internal static class UxChecks
                 var catalog = Descendants(archivePage).OfType<FileContextList>().Single(list => list.Table.Columns[0].HeaderText == "Month");
                 Check(monthPicker.Items.Count == 3 && catalog.Rows.Count == 1 && catalog.Rows.Single().Path == moved,
                     "The month picker lists dated and undated clips separately and opens the updated archive path");
+                Check(numberClips.Enabled && numberClips.Parent == preserveArchiveNames.Parent
+                    && numberClips.Left >= preserveArchiveNames.Right, "The numbering button sits beside Preserve original filename on a stopped route");
+                var scroll = archivePage.Controls.OfType<Panel>().Single(p => p.AutoScroll);
+                scroll.ScrollControlIntoView(numberClips);
+                Capture(shell, Path.Combine(images, "archive-numbering.png"));
+                string decFolder = Directory.CreateDirectory(Path.Combine(finalArchive, "2026-12")).FullName;
+                string decClip = Path.Combine(decFolder, "later.mp4");
+                MonthlyBatchChecks.WriteDated(decClip, 4, 112, new(2026, 12, 10, 12, 0, 0, TimeSpan.Zero), write);
+                string numbered = Path.Combine(finalArchive, "2026-11", "1.mp4");
+                bool reviewedMonth = false;
+                using (var reviewTimer = new System.Windows.Forms.Timer { Interval = 20 })
+                {
+                    reviewTimer.Tick += (_, _) =>
+                    {
+                        if (Application.OpenForms.OfType<ArchiveMonthReview>().FirstOrDefault() is not { } dialog) return;
+                        reviewTimer.Stop();
+                        var picker = Descendants(dialog).OfType<ComboBox>().Single(c => c.AccessibleName == "Months to number");
+                        var list = Descendants(dialog).OfType<FileContextList>().Single();
+                        bool both = list.Rows.Count == 2 && picker.Items.Count == 3;
+                        picker.SelectedItem = "2026-11";
+                        reviewedMonth = both && list.Rows is [{ Action: "Rename" } row] && row.Path == moved
+                            && row.Proposed == numbered && File.Exists(moved) && !File.Exists(numbered);
+                        Capture(dialog, Path.Combine(images, "archive-numbering-review.png"));
+                        Descendants(dialog).OfType<Button>().Single(b => b.Text == "Rename 1 reviewed clip").PerformClick();
+                    };
+                    reviewTimer.Start();
+                    numberClips.PerformClick();
+                    timeout.Restart();
+                    while (!archivePage.Enabled && timeout.ElapsedMilliseconds < 15000) { Application.DoEvents(); Thread.Sleep(5); }
+                }
+                Check(reviewedMonth && File.Exists(numbered) && !File.Exists(moved) && File.Exists(decClip)
+                    && !monthPicker.Enabled && preserveArchiveNames.Checked, "The numbering preview can rename one month without changing the other month or the route naming preference");
                 removeRoute.PerformClick();
-                Check(routePicker.Items.Count == 1 && shell.Archives.Routes.Count == 1 && Directory.GetFiles(finalArchive, "*.mp4", SearchOption.AllDirectories).Length == 2
+                Check(routePicker.Items.Count == 1 && shell.Archives.Routes.Count == 1 && Directory.GetFiles(finalArchive, "*.mp4", SearchOption.AllDirectories).Length == 3
                     && !monthPicker.Enabled && catalog.Rows.Count == 0,
                     "Removing a stopped route keeps its verified compilation files");
                 var exit = (Task)typeof(MainShell).GetMethod("ExitAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(shell, [false])!;

@@ -5,13 +5,14 @@ namespace VideoTrayApp;
 internal sealed record ArchiveMonthMove(RenameFile File, string Target, ClipIdentity? CachedIdentity, DateTimeOffset Embedded)
 {
     internal string Month => Path.GetFileName(Path.GetDirectoryName(Target))!;
-    internal ContextRow ReviewRow() => new(File.Path, Month, "Move", File.Path, Target,
+    internal bool Unchanged => string.Equals(File.Path, Target, StringComparison.OrdinalIgnoreCase);
+    internal ContextRow ReviewRow(bool numbering) => new(File.Path, Month, Unchanged ? "Keep" : numbering ? "Rename" : "Move", File.Path, Target,
         Embedded.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
         "", WorkflowWorkspace.FormatSize(File.Length), Bytes: File.Length,
         Created: Embedded);
 }
 
-internal sealed record ArchiveMonthPlan(string Root, string IndexPath, ReadOnlyCollection<ArchiveMonthMove> Moves,
+internal sealed partial record ArchiveMonthPlan(string Root, string IndexPath, ReadOnlyCollection<ArchiveMonthMove> Moves,
     ReadOnlyCollection<string> Undated, ReadOnlyCollection<string> Errors)
 {
     private string MoveCount
@@ -22,8 +23,18 @@ internal sealed record ArchiveMonthPlan(string Root, string IndexPath, ReadOnlyC
             return $"{Moves.Count:N0} {(Moves.Count == 1 ? "clip" : "clips")} in {months:N0} {(months == 1 ? "month" : "months")}";
         }
     }
-    internal string Summary => $"{MoveCount}. {Undated.Count:N0} without an embedded MP4 creation date will stay in place. "
+    internal string Summary => Numbering ? NumberingSummary : $"{MoveCount}. {Undated.Count:N0} without an embedded MP4 creation date will stay in place. "
         + $"{Errors.Count:N0} skipped due to errors.";
+
+    private static (RenameFile File, ClipIdentity? Cached, DateTimeOffset? Created) ReadClip(
+        string path, ArchiveIndex index, IoRateLimiter limiter, CancellationToken ct)
+    {
+        using var content = new ArchiveContent(path, limiter, ct);
+        var file = RenameFile.Read(path, ct);
+        var cached = index.CachedIdentity(path, file.Stamp);
+        var created = cached is null ? null : index.FindEntry(cached)?.EmbeddedCreatedUtc;
+        return (file, cached, created ?? content.CreationTime(ct));
+    }
 
     internal static ArchiveMonthPlan Analyze(string destination, string dataFolder, bool includeSubfolders,
         IOperationProgress progress, CancellationToken ct)
@@ -49,11 +60,8 @@ internal sealed record ArchiveMonthPlan(string Root, string IndexPath, ReadOnlyC
             ct.ThrowIfCancellationRequested();
             try
             {
-                using var content = new ArchiveContent(path, limiter, ct);
-                var file = RenameFile.Read(path, ct);
-                var cached = index.CachedIdentity(path, file.Stamp);
-                var created = cached is null ? null : index.FindEntry(cached)?.EmbeddedCreatedUtc;
-                if ((created ?? content.CreationTime(ct)) is not { } embedded)
+                var (file, cached, created) = ReadClip(path, index, limiter, ct);
+                if (created is not { } embedded)
                 {
                     undated.Add(path);
                     continue;
@@ -76,43 +84,50 @@ internal sealed record ArchiveMonthPlan(string Root, string IndexPath, ReadOnlyC
 
     internal string Execute(IOperationProgress progress, CancellationToken ct)
     {
-        if (Moves.Count == 0) return "No clips to organize.";
+        if (Moves.Count == 0) return Numbering ? NumberingSummary : "No clips to organize.";
         ActionPreset.ValidateFolder(Root);
         var index = ArchiveIndex.Load(IndexPath, Root);
         progress.SetIndeterminate("Checking reviewed archive paths…");
+        if (Numbering) ValidateNumberingInputs(ct);
+        var changes = Moves.Where(m => !m.Unchanged).ToArray();
+        if (changes.Length == 0) return NumberingSummary;
+        var originals = changes.Select(m => m.File.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var changedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var move in Moves)
+        foreach (var move in changes)
         {
-            move.File.Verify(ct);
+            if (!Numbering) move.File.Verify(ct);
             ArchivePaths.RejectLinks(move.Target);
-            if (File.Exists(move.Target) || Directory.Exists(move.Target))
+            if (Directory.Exists(move.Target) || File.Exists(move.Target) && !originals.Contains(move.Target))
                 throw new IOException("Reviewed destination is now occupied. Review again: " + move.Target);
             changedPaths.Add(move.File.Path);
             changedPaths.Add(move.Target);
         }
         // Remove stale paths in a single pass, preserving all provenance and source receipts.
         index.RemoveLocations(changedPaths);
-        string result = $"Organized {MoveCount}. {Undated.Count:N0} left in place without a date. {Errors.Count:N0} skipped due to errors.\n{Root}";
+        string result = Numbering ? $"Renamed {changes.Length:N0} by MP4 creation time. {Moves.Count - changes.Length:N0} already numbered. "
+            + $"{Undated.Count + OutsideMonth.Count:N0} skipped.\n{Root}"
+            : $"Organized {MoveCount}. {Undated.Count:N0} left in place without a date. {Errors.Count:N0} skipped due to errors.\n{Root}";
         var limiter = new IoRateLimiter(null, new ArchiveClock());
         // The atomic index save is the commit point. A later cancellation must not undo indexed moves.
         return PlanExecution.Transaction(progress, CancellationToken.None, () =>
         {
+            if (Numbering) StageOccupiedNumbers(changes, limiter, ct);
             int done = 0;
-            foreach (var move in Moves)
+            foreach (var move in changes)
             {
-                progress.Report(done, Moves.Count, $"Moving {done + 1:N0}/{Moves.Count:N0} — {move.Month}");
+                progress.Report(done, changes.Length, $"{(Numbering ? "Renaming" : "Moving")} {done + 1:N0}/{changes.Length:N0} — {move.Month}");
                 ct.ThrowIfCancellationRequested();
                 string folder = Path.GetDirectoryName(move.Target)!;
                 ArchivePaths.RejectLinks(folder);
-                OperationTransaction.CreateDirectory(folder);
+                if (!Numbering) OperationTransaction.CreateDirectory(folder);
                 ActionPreset.ValidateFolder(folder);
-                using var content = new ArchiveContent(move.File.Path, limiter, ct, allowRename: true);
+                using var content = new ArchiveContent(move.File.Path, limiter, ct, move.Target, allowRename: true);
                 move.File.Verify(ct);
                 // Preview only reads metadata. Hash uncataloged files once, on the protected handle used for the move.
                 if (move.File.Stamp is null && content.CreationTime(ct) != move.Embedded)
                     throw new IOException("Clip creation date changed after review: " + move.File.Path);
                 var identity = move.CachedIdentity ?? content.Identity(ct, (bytes, total) =>
-                    progress.Report(done, Moves.Count, $"Indexing {Path.GetFileName(move.File.Path)} — {bytes:N0}/{total:N0} bytes"));
+                    progress.Report(done, changes.Length, $"Indexing {Path.GetFileName(move.Target)} — {bytes:N0}/{total:N0} bytes"));
                 ct.ThrowIfCancellationRequested();
                 if (move.CachedIdentity is null)
                 {
@@ -125,7 +140,8 @@ internal sealed record ArchiveMonthPlan(string Root, string IndexPath, ReadOnlyC
                 index.RecordLocation(identity, move.Target, content.Stamp, move.Embedded);
                 done++;
             }
-            progress.Report(done, Moves.Count, "Saving the updated archive catalog…");
+            progress.Report(done, changes.Length, "Saving the updated archive catalog…");
+            if (Numbering) ValidateNumberedPaths(ct);
             ct.ThrowIfCancellationRequested();
             index.Save(IndexPath);
             return result;

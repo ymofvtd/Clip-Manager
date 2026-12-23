@@ -12,13 +12,13 @@ internal sealed class ArchiveWorkspace : UserControl
     private bool selectingRoute;
     private readonly string dataFolder;
     private readonly MainShell shell;
-    private readonly CheckBox includeSubfolders = new() { AutoSize = true, Text = "Include clips from other subfolders" };
-    private readonly Button organize;
+    private readonly CheckBox includeSubfolders = new() { AutoSize = true, Anchor = AnchorStyles.Left, Text = "Include clips from other subfolders" };
+    private readonly Button organize, numberClips;
     private readonly Label organizationStatus = DesktopTheme.Text("");
     private readonly Action stateChanged;
     private readonly SourceFolderList sources = new();
     private readonly PathPicker destination;
-    private readonly CheckBox preserveOriginalName = new() { Text = "Preserve original filename", AutoSize = true, AccessibleName = "Preserve original filename" };
+    private readonly CheckBox preserveOriginalName = new() { Text = "Preserve original filename", AutoSize = true, Anchor = AnchorStyles.Left, AccessibleName = "Preserve original filename" };
     private readonly ComboBox mode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210, AccessibleName = "Archive run mode" };
     private readonly ComboBox speed = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140, AccessibleName = "Archive speed" };
     private readonly NumericUpDown interval = new() { Minimum = 0, Maximum = 86400, Value = 120, Width = 100, AccessibleName = "Seconds between clip starts" };
@@ -111,9 +111,11 @@ internal sealed class ArchiveWorkspace : UserControl
         organize = DesktopTheme.Button("Organize by month…", async () => await OrganizeAsync());
         DesktopTheme.Add(config, DesktopTheme.Actions(organize, includeSubfolders));
         DesktopTheme.Add(config, DesktopTheme.Text("Preview moves for loose MP4s in this destination. Including subfolders also moves clips out of batches. Month folders, Unknown date, Backup and undated clips stay in place."));
+        numberClips = DesktopTheme.Button("Number by creation time…", async () => await OrganizeAsync(numbering: true));
+        DesktopTheme.Add(config, DesktopTheme.Actions(preserveOriginalName, numberClips));
+        DesktopTheme.Add(config, DesktopTheme.Text("Preserve original filename applies to new copies. Conflicts add __1, __2, …\n"
+            + "Number existing clips in one or all months, starting at 1.mp4 for the earliest recording in each month."));
         DesktopTheme.Add(config, organizationStatus);
-        DesktopTheme.Add(config, preserveOriginalName);
-        DesktopTheme.Add(config, DesktopTheme.Text("When checked, copies keep their source names. Conflicts within a month add __1, __2, … Existing copies stay in place."));
         DesktopTheme.Add(config, DesktopTheme.Actions(DesktopTheme.Button("Check destination capacity", async () => await CheckCapacityAsync()), capacity));
         DesktopTheme.Add(config, DesktopTheme.Actions(DesktopTheme.Text("Mode"), mode, DesktopTheme.Text("Speed"), speed));
         var advanced = DesktopTheme.Stack(); advanced.Padding = new Padding(0); advanced.Visible = false;
@@ -226,7 +228,7 @@ internal sealed class ArchiveWorkspace : UserControl
             var snapshot = item.Worker.Status;
             return $"{item}: {DesktopTheme.StateLabel(snapshot.State)}; {snapshot.Queued} pending; {snapshot.Copied} copied → {item.Configuration.Settings.Destination}";
         }));
-        organize.Enabled = start.Enabled = !value.Running && !shell.IsBusy; pause.Enabled = value.Running && !value.Paused;
+        numberClips.Enabled = organize.Enabled = start.Enabled = !value.Running && !shell.IsBusy; pause.Enabled = value.Running && !value.Paused;
         resume.Enabled = value.Running && value.Paused; stop.Enabled = value.Running;
         status.Text = $"{DesktopTheme.StateLabel(value.State)} • {value.Queued} pending • {value.Copied} copied and verified • {value.AlreadyArchived} already archived (content rechecked) • {value.Failed} failed/retrying\n" +
             $"Skipped unchanged (metadata checked, latest scan): {value.Unchanged}\n" +
@@ -237,20 +239,22 @@ internal sealed class ArchiveWorkspace : UserControl
         if (Visible) pending.SetRows(worker.Pending.Select(p => new ContextRow(p.Path, "", "Pending", p.Path,
             $"Attempt {p.Attempts}; next {p.NextAttempt.ToLocalTime():g}: {p.Reason}", Path.GetDirectoryName(p.Path)!, "", "")).ToArray(), reset: false);
     }
-    internal async Task OrganizeAsync()
+    internal async Task OrganizeAsync(bool numbering = false)
     {
         if (shell.IsBusy || worker.Running || !Enabled) return;
         string folder = destination.Value;
+        string action = numbering ? "Number archive clips by creation time" : "Organize archive by month";
         bool recursive = includeSubfolders.Checked;
         try
         {
             manager.ValidateOrganization(route, folder, sources.Paths);
             Enabled = false;
             ArchiveMonthPlan? plan = null;
-            var preview = await shell.RunJobAsync("Organize archive by month — preview", folder, true, (progress, ct) =>
+            var preview = await shell.RunJobAsync(action + " — preview", folder, true, (progress, ct) =>
             {
-                plan = ArchiveMonthPlan.Analyze(folder, dataFolder, recursive, progress, ct);
-                return new(plan.Moves.Count > 0 ? JobState.ReadyToReview : plan.Errors.Count > 0 ? JobState.CompletedWithIssues : JobState.Completed,
+                plan = numbering ? ArchiveMonthPlan.AnalyzeNumbering(folder, dataFolder, progress, ct)
+                    : ArchiveMonthPlan.Analyze(folder, dataFolder, recursive, progress, ct);
+                return new(plan.RenameCount > 0 ? JobState.ReadyToReview : plan.Errors.Count > 0 ? JobState.CompletedWithIssues : JobState.Completed,
                     plan.Summary + ClipIdentifier.FormatErrors(plan.Errors.ToList()));
             });
             await UiThread.Switch(this);
@@ -260,17 +264,18 @@ internal sealed class ArchiveWorkspace : UserControl
             using var review = new ArchiveMonthReview(plan);
             if (review.ShowDialog(shell) != DialogResult.OK)
             {
-                organizationStatus.Text = "Preview closed. No archive files moved.";
+                organizationStatus.Text = "Preview closed. No archive files changed.";
                 return;
             }
+            plan = review.ReviewedPlan;
             manager.ValidateOrganization(route, folder, sources.Paths);
-            var outcome = await shell.RunJobAsync("Organize archive by month", plan.Root, false, (progress, ct) =>
+            var outcome = await shell.RunJobAsync(action, plan.Root, false, (progress, ct) =>
                 new(plan.Errors.Count > 0 ? JobState.CompletedWithIssues : JobState.Completed,
                     plan.Execute(progress, ct) + ClipIdentifier.FormatErrors(plan.Errors.ToList())));
             await UiThread.Switch(this);
             if (IsDisposed || outcome is null) return;
             ClearCatalog();
-            includeSubfolders.Checked = false;
+            if (!numbering) includeSubfolders.Checked = false;
             organizationStatus.Text = outcome.Details;
         }
         catch (Exception ex) { if (!IsDisposed) organizationStatus.Text = ex.Message; }
