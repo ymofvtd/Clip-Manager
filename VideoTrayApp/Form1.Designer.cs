@@ -188,7 +188,7 @@ namespace VideoTrayApp
             btnArchive.FlatAppearance.BorderSize = 0;
             btnArchive.Cursor = Cursors.Hand;
             btnArchive.Click += btnArchive_Click;
-            toolTips.SetToolTip(btnArchive, "Copy and verify clips recursively from multiple sources. Run once or watch continuously, at Fast or Slow speed. Right-click for presets.");
+            toolTips.SetToolTip(btnArchive, "Copy and verify clips directly inside each source. " + ArchivePaths.MonthHelp + " Right-click for presets.");
 
             btnPrepare.Text = "⚙️ Prepare Batch";
             btnPrepare.Font = new Font("Segoe UI", 9F, FontStyle.Bold);

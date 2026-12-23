@@ -235,6 +235,7 @@ internal sealed class PresetEditorForm : Form
             var roots = new SourceFolderList { Paths = preset.ArchiveSources };
             Add("Archive sources", roots);
             saveValues.Add(() => preset.ArchiveSources = roots.Paths);
+            Add("Month folders", new Label { AutoSize = true, Text = ArchivePaths.MonthHelp });
             var preserveOriginalName = new CheckBox { Text = "Preserve original filename", Checked = preset.ArchivePreserveOriginalName, AutoSize = true };
             Add("Filenames", preserveOriginalName);
             saveValues.Add(() => preset.ArchivePreserveOriginalName = preserveOriginalName.Checked);

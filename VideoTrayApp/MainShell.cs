@@ -152,7 +152,7 @@ internal sealed partial class MainShell : Form
         if (shuttingDown) return;
         heading.Text = name; heading.Refresh();
         if (name == "Archive" && !pages.ContainsKey(name))
-        { archivePage = new(archives, dataFolder, jobs, preferences, () => workingFolder, () => OpenSettingsSection("Presets"), RefreshPresentation); pages[name] = archivePage; }
+        { archivePage = new(this, preferences, () => workingFolder, () => OpenSettingsSection("Presets"), RefreshPresentation); pages[name] = archivePage; }
         if (name is "Batches" or "Find & clean" or "Rename & shuffle" && !pages.ContainsKey(name)) BuildTools(name);
         if (name == "Settings" && !pages.ContainsKey(name)) pages[name] = BuildSettings();
         if (!pages.TryGetValue(name, out var page)) { name = "Overview"; page = pages[name]; }

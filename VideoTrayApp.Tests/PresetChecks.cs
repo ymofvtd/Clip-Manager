@@ -111,7 +111,7 @@ internal static class PresetChecks
             && savedArchive.ArchiveMegabytesPerSecond is null && !savedArchive.ArchiveConfiguration(source).WatchContinuously,
             "Multi-source Archive preset settings round-trip without silently enabling watching");
         Check(!mapped.PreserveOriginalName && savedArchive.ArchiveConfiguration(source).PreserveOriginalName
-            && savedArchive.Summary(source).Contains("preserve original names"),
+            && savedArchive.Summary(source).Contains("preserve original names") && savedArchive.Summary(source).Contains("YYYY-MM"),
             "Archive presets retain original-name preferences while older presets keep content hash naming");
 
         string batchSource = Directory.CreateDirectory(Path.Combine(root, "batch-source")).FullName;

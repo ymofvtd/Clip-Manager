@@ -76,6 +76,7 @@ internal sealed class ActionPreset
         if (Action == PresetAction.Archive)
         {
             var settings = ArchiveConfiguration(workingFolder);
+            lines.Add(ArchivePaths.MonthHelp);
             lines.Add(ArchivePreserveOriginalName ? "Filenames: preserve original names; name conflicts add a numbered suffix."
                 : "Filenames: full content hash.");
             lines.Add($"Sources (direct files only): {string.Join("; ", settings.Sources)}\nCopy and verify only; sources unchanged; completed copies retained on cancellation.\nRun once, {ArchiveSpeed}; interval {ArchiveIntervalSeconds}s; I/O cap {ArchiveMegabytesPerSecond?.ToString() ?? "off"} MB/s; settle {ArchiveSettlingSeconds}s.");
@@ -84,7 +85,7 @@ internal sealed class ActionPreset
         if (Action == PresetAction.IdentifyClip) lines.Add($"Reference: {ReferenceClip}\nMatches: {IdentifyBehavior}; includes subfolders.");
         if (Action == PresetAction.RemoveDuplicates) lines.Add("Includes subfolders. Keep first copy alphabetically; recycle exact duplicates.");
         if (Action == PresetAction.ShuffleBatches)
-            lines.Add($"Mix all archive folders and loose root clips into batches up to {DurationMinutes} minutes.\nIncludes subfolders; excludes Backup and links.\nLonger clips get their own folders. Existing folders reused; new batch folders added as needed.\nNumbered filenames from shortest to longest within each batch. No backups or duplicate deletion; cancellation restores original layout.");
+            lines.Add($"Mix all archive folders and loose root clips into batches up to {DurationMinutes} minutes.\nIncludes subfolders except Backup and links. Clips move out of YYYY-MM folders.\nLonger clips get their own folders. Other folders are reused and new batch folders added as needed.\nNumbered filenames from shortest to longest within each batch. No backups or duplicate deletion. Cancellation restores the original layout.");
         return string.Join(Environment.NewLine, lines);
     }
 

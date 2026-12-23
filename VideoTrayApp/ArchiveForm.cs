@@ -28,7 +28,7 @@ internal sealed class ArchiveForm : Form
     internal ArchiveForm(ArchiveWorker worker, ArchiveSettings settings, string dataFolder)
     {
         this.worker = worker; this.dataFolder = dataFolder; reconcileSeconds = settings.ReconcileSeconds;
-        Text = "Archive — verified copies"; Font = new Font("Segoe UI", 10);
+        Text = "Archive — verified copies in YYYY-MM folders"; Font = new Font("Segoe UI", 10);
         ClientSize = new Size(850, 660); MinimumSize = new Size(750, 590); StartPosition = FormStartPosition.CenterParent;
         sources.Items.AddRange(settings.Sources.Cast<object>().ToArray());
         destination.Text = settings.Destination; watch.Checked = settings.WatchContinuously;

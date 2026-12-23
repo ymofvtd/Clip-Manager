@@ -126,6 +126,19 @@ internal sealed class ArchiveManager : IDisposable
         if (!routes.Contains(route)) throw new InvalidOperationException("This archive route has been removed.");
     }
 
+    internal void ValidateOrganization(ArchiveRoute route, string destination, IEnumerable<string> sources)
+    {
+        RequireRoute(route);
+        if (route.Worker.Running) throw new InvalidOperationException("Stop this route before organizing its archive.");
+        if (string.IsNullOrWhiteSpace(destination)) throw new ArgumentException("Choose the archive destination to organize.");
+        bool Overlaps(string path) => !string.IsNullOrWhiteSpace(path)
+            && (ArchivePaths.Contains(destination, path) || ArchivePaths.Contains(path, destination));
+        if (sources.Concat(routes.SelectMany(r => r.Configuration.Settings.Sources)).Any(Overlaps))
+            throw new IOException("The folder to organize must be separate from all archive sources.");
+        if (routes.Any(r => r != route && Overlaps(r.Configuration.Settings.Destination)))
+            throw new IOException("This folder overlaps another archive route. Select the matching route to organize it.");
+    }
+
     private void Validate(ArchiveRoute route, ArchiveSettings settings)
     {
         settings.Validate(requireAvailable: false);

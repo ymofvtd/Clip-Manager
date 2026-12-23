@@ -27,6 +27,7 @@ try
     if (args.Contains("--compilation-history-only")) { CompilationHistoryChecks.Run(root, WriteMp4); return; }
     if (args.Contains("--duration-compilation-only")) { DurationCompilationChecks.Run(root, WriteMp4); return; }
     if (args.Contains("--archive-notifications-only")) { ArchiveNotificationChecks.Run(root, WriteMp4); return; }
+    if (args.Contains("--archive-months-only")) { ArchiveMonthChecks.Run(root, WriteMp4); return; }
     if (args.Contains("--monthly-only")) { MonthlyBatchChecks.Run(root, WriteMp4); return; }
     if (args.Contains("--prepare-only")) { BatchPreparationChecks.Run(root, WriteMp4); return; }
     if (args.Contains("--duplication-only")) { DuplicationChecks.Run(root, WriteMp4); return; }

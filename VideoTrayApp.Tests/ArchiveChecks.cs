@@ -34,7 +34,7 @@ internal static class ArchiveChecks
             "Only direct files in explicitly selected roots are archived; repeated roots are deduplicated and nested archive copies are reused");
         Check(before.SequenceEqual(Snapshot(source).Concat(Snapshot(second))) && File.ReadAllBytes(existing).SequenceEqual(existingBytes),
             "Archive leaves every source path/byte and existing destination untouched");
-        var files = Directory.GetFiles(destination, "*.mp4", SearchOption.AllDirectories);
+        var files = ArchivedClips(destination);
         Check(files.Length == 2 && files.Any(p => Path.GetFileNameWithoutExtension(p).Length == 64),
             "Same filenames with different content create distinct hash-named copies without renaming existing clips");
         int duplicateCopyStarts = 0;
@@ -49,7 +49,7 @@ internal static class ArchiveChecks
         Check(index.Entries.Sum(e => e.Sources.Count) == 3 && !index.SourceReceipts.ContainsKey(Path.Combine(unselected, "ignored.mp4")),
             "Index retains the exact selected source folder for each clip and never catalogs an unselected descendant");
         string shuffled = Path.Combine(batch, "renamed.mp4");
-        File.Move(files.Single(p => Path.GetDirectoryName(p) == destination), shuffled);
+        File.Move(files.Single(p => Path.GetDirectoryName(p) == Path.Combine(destination, "Unknown date")), shuffled);
         again = ClipArchiver.Run(settings, data, exts, new TestProgress(), CancellationToken.None);
         Check(again.Copied == 0, "Recursive reconciliation rediscovers moved/renamed archive copies");
         File.Delete(shuffled);
@@ -71,14 +71,14 @@ internal static class ArchiveChecks
         using var cancel = new CancellationTokenSource();
         result = ClipArchiver.Run(settings, data, exts, new TestProgress { OnMessage = m => { if (m == "Copying second.mp4...") cancel.Cancel(); } }, cancel.Token);
         Check(result.Cancelled && result.Copied == 1 && File.Exists(first) && File.Exists(next)
-            && Directory.GetFiles(isolatedDest, "*.mp4").Length == 1 && Directory.GetFiles(isolatedDest, "*.partial").Length == 0,
+            && ArchivedClips(isolatedDest).Length == 1 && Directory.GetFiles(isolatedDest, "*.partial").Length == 0,
             "Cancellation retains completed verified copies and removes only owned incomplete files");
         using (var transaction = new OperationTransaction())
         {
             result = ClipArchiver.Run(settings, data, exts, new TestProgress(), CancellationToken.None);
             transaction.Rollback();
         }
-        Check(result.Copied == 1 && Directory.GetFiles(isolatedDest, "*.mp4").Length == 2,
+        Check(result.Copied == 1 && ArchivedClips(isolatedDest).Length == 2,
             "Archive completion is independent of whole-run preset rollback");
         string lockClip = Path.Combine(isolated, "locked.mp4"); write(lockClip, 2, 33);
         using (var locked = new FileStream(lockClip, FileMode.Open, FileAccess.Write, FileShare.Read))
@@ -88,7 +88,7 @@ internal static class ArchiveChecks
         }
         using var verifyCancel = new CancellationTokenSource();
         result = ClipArchiver.Run(settings, data, exts, new TestProgress { OnMessage = m => { if (m == "Verifying locked.mp4...") verifyCancel.Cancel(); } }, verifyCancel.Token);
-        Check(result.Cancelled && Directory.GetFiles(isolatedDest, "*.mp4").Length == 2 && Directory.GetFiles(isolatedDest, "*.partial").Length == 0,
+        Check(result.Cancelled && ArchivedClips(isolatedDest).Length == 2 && Directory.GetFiles(isolatedDest, "*.partial").Length == 0,
             "Cancellation during read-back verification creates no completed entry");
         Check(!ArchiveIndex.Load(ArchiveIndex.IndexPath(data, isolatedDest), isolatedDest).SourceReceipts.ContainsKey(lockClip),
             "Interrupted copy verification never saves a source receipt that could skip recovery on restart");
@@ -97,9 +97,9 @@ internal static class ArchiveChecks
             if (m == "Verifying locked.mp4...")
                 File.WriteAllBytes(Directory.GetFiles(isolatedDest, "*.partial").Single(), [0, 1]);
         } }, CancellationToken.None);
-        Check(result.Errors.Count > 0 && File.Exists(lockClip) && Directory.GetFiles(isolatedDest, "*.mp4").Length == 2,
+        Check(result.Errors.Count > 0 && File.Exists(lockClip) && ArchivedClips(isolatedDest).Length == 2,
             "A corrupted temporary copy fails verification without affecting its source");
-        string target = Path.Combine(isolatedDest, ClipIdentifier.ReadIdentity(lockClip, CancellationToken.None).Hash.ToLowerInvariant() + ".mp4");
+        string target = Path.Combine(isolatedDest, "Unknown date", ClipIdentifier.ReadIdentity(lockClip, CancellationToken.None).Hash.ToLowerInvariant() + ".mp4");
         write(target, 3, 99);
         byte[] collision = File.ReadAllBytes(target);
         result = ClipArchiver.Run(settings, data, exts, new TestProgress(), CancellationToken.None);
@@ -120,14 +120,14 @@ internal static class ArchiveChecks
         index.RecoverPartials(indexPath);
         Check(!File.Exists(owned) && File.Exists(foreign), "Recovery removes only exact temporary paths recorded by this archiver");
         FileStream? blockedSave = null;
-        string publishedTarget = Path.Combine(isolatedDest, ClipIdentifier.ReadIdentity(lockClip, CancellationToken.None).Hash.ToLowerInvariant() + ".mp4");
+        string publishedTarget = Path.Combine(isolatedDest, "Unknown date", ClipIdentifier.ReadIdentity(lockClip, CancellationToken.None).Hash.ToLowerInvariant() + ".mp4");
         result = ClipArchiver.Run(settings, data, exts, new TestProgress { OnMessage = message =>
         {
             if (message == $"Published verified copy: {publishedTarget}" && blockedSave is null)
                 blockedSave = new FileStream(indexPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         } }, CancellationToken.None);
         blockedSave?.Dispose();
-        Check(result.Errors.Count > 0 && Directory.GetFiles(isolatedDest, "*.mp4").Length == 3,
+        Check(result.Errors.Count > 0 && ArchivedClips(isolatedDest).Length == 3,
             "Index save failure after publication retains finalized content");
         result = ClipArchiver.Run(settings, data, exts, new TestProgress(), CancellationToken.None);
         Check(result.Copied == 0 && result.Errors.Count == 0, "A failed index save recovers through recursive content reconciliation without duplicate copies");
@@ -136,6 +136,7 @@ internal static class ArchiveChecks
         RunCachedCorruption(root, write, exts);
         RunPersistentCache(root, write, exts);
         RunRoutineCache(root, write, exts);
+        ArchiveMonthChecks.Run(root, write);
         RunPreserveOriginalNames(root, write, exts);
         RunTiming();
         RunWorker(root, write, exts);
@@ -162,15 +163,16 @@ internal static class ArchiveChecks
         Check(settings.PreserveOriginalName && settings.Clone().PreserveOriginalName && !new ArchiveSettings().PreserveOriginalName,
             "Preserve original filename survives saving and cloning; existing archive defaults retain hash naming");
         var result = ClipArchiver.Run(settings, data, extensions, new TestProgress(), CancellationToken.None);
-        string archived = Path.Combine(destination, "Final cut.MP4");
+        string month = Path.Combine(destination, "Unknown date");
+        string archived = Path.Combine(month, "Final cut.MP4");
         Check(result.Copied == 1 && result.Errors.Count == 0 && File.Exists(archived)
             && File.ReadAllBytes(archived).SequenceEqual(File.ReadAllBytes(original)),
             "Preserved archive copies keep the original filename, extension case and verified bytes");
 
         string other = Path.Combine(second, "Final cut.MP4");
         write(other, 2, 202);
-        Directory.CreateDirectory(Path.Combine(destination, "Final cut__1.MP4"));
-        string occupied = Path.Combine(destination, "Final cut__2.MP4");
+        Directory.CreateDirectory(Path.Combine(month, "Final cut__1.MP4"));
+        string occupied = Path.Combine(month, "Final cut__2.MP4");
         write(occupied, 3, 203);
         byte[] occupiedBytes = File.ReadAllBytes(occupied);
         string unicode = Path.Combine(second, "Аялал 2026.MP4");
@@ -178,16 +180,16 @@ internal static class ArchiveChecks
         settings.Sources.Add(second);
         result = ClipArchiver.Run(settings, data, extensions, new TestProgress(), CancellationToken.None);
         Check(result.Copied == 2 && result.Unchanged == 1 && result.Errors.Count == 0
-            && File.ReadAllBytes(Path.Combine(destination, "Final cut__3.MP4")).SequenceEqual(File.ReadAllBytes(other))
+            && File.ReadAllBytes(Path.Combine(month, "Final cut__3.MP4")).SequenceEqual(File.ReadAllBytes(other))
             && File.ReadAllBytes(archived).SequenceEqual(File.ReadAllBytes(original))
-            && File.ReadAllBytes(occupied).SequenceEqual(occupiedBytes) && Directory.Exists(Path.Combine(destination, "Final cut__1.MP4"))
-            && File.Exists(Path.Combine(destination, Path.GetFileName(unicode))),
+            && File.ReadAllBytes(occupied).SequenceEqual(occupiedBytes) && Directory.Exists(Path.Combine(month, "Final cut__1.MP4"))
+            && File.Exists(Path.Combine(month, Path.GetFileName(unicode))),
             "Same-name clips from different sources skip occupied files and folders with numbered suffixes and preserve Unicode names");
 
         File.Copy(original, Path.Combine(second, "renamed-duplicate.mp4"));
         result = ClipArchiver.Run(settings, data, extensions, new TestProgress(), CancellationToken.None);
         Check(result.Copied == 0 && result.AlreadyArchived == 1 && result.Unchanged == 3 && result.Errors.Count == 0
-            && Directory.GetFiles(destination, "*.mp4").Length == 4,
+            && ArchivedClips(destination).Length == 4,
             "Preserved names retain content deduplication and cached verification across repeated runs");
         settings.PreserveOriginalName = false;
         result = ClipArchiver.Run(settings, data, extensions, new TestProgress(), CancellationToken.None);
@@ -196,7 +198,7 @@ internal static class ArchiveChecks
 
         settings.PreserveOriginalName = true;
         string raceSource = Path.Combine(source, "arrival.mp4");
-        string raceTarget = Path.Combine(destination, "arrival.mp4");
+        string raceTarget = Path.Combine(month, "arrival.mp4");
         write(raceSource, 5, 205);
         result = ClipArchiver.Run(settings, data, extensions, new TestProgress { OnMessage = message =>
         {
@@ -204,7 +206,7 @@ internal static class ArchiveChecks
         } }, CancellationToken.None);
         Check(result.Copied == 1 && result.Errors.Count == 0
             && ClipIdentifier.ReadIdentity(raceTarget, CancellationToken.None) != ClipIdentifier.ReadIdentity(raceSource, CancellationToken.None)
-            && File.ReadAllBytes(Path.Combine(destination, "arrival__1.mp4")).SequenceEqual(File.ReadAllBytes(raceSource)),
+            && File.ReadAllBytes(Path.Combine(month, "arrival__1.mp4")).SequenceEqual(File.ReadAllBytes(raceSource)),
             "A filename occupied during copy verification is preserved and publication retries with a numbered suffix");
     }
 
@@ -221,7 +223,7 @@ internal static class ArchiveChecks
         if (!child.WaitForExit(15000)) { child.Kill(); throw new Exception("Crash fixture timed out."); }
         var settings = new ArchiveSettings { Sources = [source], Destination = destination, Speed = ArchiveSpeed.Fast, SettlingSeconds = 0 };
         var result = ClipArchiver.Run(settings, data, exts, new TestProgress(), CancellationToken.None);
-        Check(result.Copied == 0 && result.AlreadyArchived == 1 && Directory.GetFiles(destination, "*.mp4").Length == 1,
+        Check(result.Copied == 0 && result.AlreadyArchived == 1 && ArchivedClips(destination).Length == 1,
             "Forced termination between publication and index save recovers finalized content without loss or extra copies");
     }
     private static void RunTiming()
@@ -256,7 +258,7 @@ internal static class ArchiveChecks
         DateTime timestamp = File.GetLastWriteTimeUtc(stored); write(stored, 2, 62); File.SetLastWriteTimeUtc(stored, timestamp);
         archiver.Reconcile(extensions, [], CancellationToken.None);
         var result = archiver.Process(clip, new TestProgress(), CancellationToken.None);
-        Check(result.Outcome == ArchiveOutcome.CopiedAndVerified && Directory.GetFiles(destination, "*.mp4").Length == 2,
+        Check(result.Outcome == ArchiveOutcome.CopiedAndVerified && ArchivedClips(destination).Length == 2,
             "Same-size/time cached archive locations are only hints; actual verification detects corruption and protects the source with a fresh copy");
         archiver.Reconcile(extensions, [], CancellationToken.None);
         result = archiver.Process(clip, new TestProgress(), CancellationToken.None);
@@ -275,7 +277,7 @@ internal static class ArchiveChecks
         archiver.Reconcile(extensions, [], CancellationToken.None);
         Check(archiver.Process(clip, new TestProgress(), CancellationToken.None).Outcome == ArchiveOutcome.CopiedAndVerified,
             "Persistent cache starts only after a successful protected copy and full read-back verification");
-        string stored = Directory.GetFiles(destination, "*.mp4").Single();
+        string stored = ArchivedClips(destination).Single();
         limiter = new IoRateLimiter(null, new ArchiveClock());
         archiver = new ClipArchiver(settings, data, limiter);
         archiver.Reconcile(extensions, [], CancellationToken.None);
@@ -326,7 +328,7 @@ internal static class ArchiveChecks
         string shuffled = Path.Combine(destination, "renamed.mp4"); File.Move(stored, shuffled);
         archiver.Reconcile(extensions, [], CancellationToken.None);
         Check(archiver.IsUnchangedVerifiedSource(clip, CancellationToken.None)
-            && Directory.GetFiles(destination, "*.mp4").Length == 2,
+            && ArchivedClips(destination).Length == 2,
             "Reconciliation reconnects a source receipt to a verified moved archive location without duplicating it");
         limiter = new IoRateLimiter(null, new ArchiveClock());
         archiver = new ClipArchiver(settings, data, limiter);
@@ -453,12 +455,17 @@ internal static class ArchiveChecks
         Check(result.Copied == 1 && result.AlreadyArchived == 0 && result.Errors.Count == 0
             && File.ReadAllBytes(Path.Combine(dest, "same-content.wav")).SequenceEqual(File.ReadAllBytes(path)),
             "Archive ignores non-MP4 copies even when an older extension set includes them, and preserves their content");
-        string link = Path.Combine(root, "linked-root");
+        string link = Path.Combine(dest, "2026-11");
         var command = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         command.ArgumentList.Add("/c"); command.ArgumentList.Add("mklink"); command.ArgumentList.Add("/J"); command.ArgumentList.Add(link); command.ArgumentList.Add(source);
         using (var child = Process.Start(command)!) { child.WaitForExit(); if (child.ExitCode != 0) throw new Exception("Junction fixture failed."); }
         try
         {
+            MonthlyBatchChecks.WriteDated(Path.Combine(source, "dated.mp4"), 3, 73, new(2026, 11, 10, 12, 0, 0, TimeSpan.Zero), write);
+            result = ClipArchiver.Run(settings, data, extensions, new TestProgress(), CancellationToken.None);
+            Check(result.Errors.Count == 1 && result.Copied == 0 && Directory.GetFiles(source, "*.mp4").Length == 2,
+                "A junction occupying a month folder cannot redirect verified copies outside the archive");
+            settings.Destination = Directory.CreateDirectory(Path.Combine(root, "linked-source-dest")).FullName;
             settings.Sources = [link];
             result = ClipArchiver.Run(settings, data, extensions, new TestProgress(), CancellationToken.None);
             Check(result.Errors.Count > 0 && result.Copied == 0, "Linked roots and ancestors are rejected before any archiving");
@@ -490,7 +497,7 @@ internal static class ArchiveChecks
         var timer = Stopwatch.StartNew();
         using (var foreground = coordinator.ForegroundAsync().GetAwaiter().GetResult())
         {
-            Check(timer.Elapsed < TimeSpan.FromSeconds(2) && Directory.GetFiles(destination, "*.mp4").Length == 0
+            Check(timer.Elapsed < TimeSpan.FromSeconds(2) && ArchivedClips(destination).Length == 0
                 && Directory.GetFiles(destination, "*.partial").Length == 0 && File.Exists(clip),
                 "Foreground priority interrupts an incomplete throttled copy at a chunk boundary and removes only its partial");
         }
@@ -554,31 +561,31 @@ internal static class ArchiveChecks
         using (var growing = new FileStream(clip, FileMode.Open, FileAccess.Write, FileShare.Read))
         {
             Thread.Sleep(1300);
-            Check(Directory.GetFiles(dest, "*.mp4").Length == 0, "Watcher leaves write-open growing clips pending");
+            Check(ArchivedClips(dest).Length == 0, "Watcher leaves write-open growing clips pending");
         }
-        Wait(() => Directory.GetFiles(dest, "*.mp4").Length == 1 && worker.Status.LastSuccess is not null, 15000);
+        Wait(() => ArchivedClips(dest).Length == 1 && worker.Status.LastSuccess is not null, 15000);
         Check(worker.Status.LastSuccess is not null && File.Exists(clip), "Direct-folder watcher protects settled clips without changing sources");
         worker.Enqueue(ignored, true); worker.RequestReconciliation();
         Thread.Sleep(1300);
-        Check(Directory.GetFiles(dest, "*.mp4").Length == 1 && worker.Pending.All(item => item.Path != ignored),
+        Check(ArchivedClips(dest).Length == 1 && worker.Pending.All(item => item.Path != ignored),
             "Watcher events, explicit enqueues and reconciliation all ignore unselected subfolders");
         worker.Pause();
         string next = Path.Combine(source, "paused.mp4"); write(next, 2, 82);
         Thread.Sleep(1300);
-        Check(Directory.GetFiles(dest, "*.mp4").Length == 1, "Pause suspends content work while watcher subscriptions retain arrivals");
+        Check(ArchivedClips(dest).Length == 1, "Pause suspends content work while watcher subscriptions retain arrivals");
         worker.Resume();
-        Wait(() => Directory.GetFiles(dest, "*.mp4").Length == 2, 15000);
+        Wait(() => ArchivedClips(dest).Length == 2, 15000);
         using (var foreground = coordinator.ForegroundAsync().GetAwaiter().GetResult())
         {
             write(Path.Combine(source, "foreground.mp4"), 2, 83);
             Thread.Sleep(1300);
-            Check(Directory.GetFiles(dest, "*.mp4").Length == 2, "Foreground operations suspend background I/O while the watcher stays subscribed");
+            Check(ArchivedClips(dest).Length == 2, "Foreground operations suspend background I/O while the watcher stays subscribed");
         }
         worker.RequestReconciliation();
-        Wait(() => Directory.GetFiles(dest, "*.mp4").Length == 3, 15000);
-        string missing = Directory.GetFiles(dest, "*.mp4").First(); File.Delete(missing);
+        Wait(() => ArchivedClips(dest).Length == 3, 15000);
+        string missing = ArchivedClips(dest).First(); File.Delete(missing);
         worker.RequestReconciliation();
-        Wait(() => Directory.GetFiles(dest, "*.mp4").Length == 3, 15000);
+        Wait(() => ArchivedClips(dest).Length == 3, 15000);
         Check(true, "Periodic/requeued reconciliation resumes copying and recreates a vanished archive copy");
         worker.StopAsync().GetAwaiter().GetResult();
         Check(!worker.Running && Directory.GetFiles(dest, "*.partial").Length == 0, "Stop shuts down watchers safely and retains verified clips");
@@ -598,7 +605,7 @@ internal static class ArchiveChecks
         Wait(() => worker.Status.Copied == 1, 10000);
         write(Path.Combine(nested, "selected-child.mp4"), 2, 84);
         Wait(() => worker.Status.Copied == 2, 10000);
-        Check(Directory.GetFiles(dest, "*.mp4").Length == 5,
+        Check(ArchivedClips(dest).Length == 5,
             "A subfolder explicitly added as another source is scanned and watched independently");
         worker.StopAsync().GetAwaiter().GetResult();
     }
@@ -641,7 +648,7 @@ internal static class ArchiveChecks
             ArchiveChecks.Wait(() => first.Worker.Status.Queued > 0, 10000);
             write(Path.Combine(exports, "final.mp4"), 2, 112);
             ArchiveChecks.Wait(() => second.Worker.Status.Copied == 1, 10000);
-            Check(File.Exists(Path.Combine(compilations, "final.mp4")) && !first.Worker.Settings.PreserveOriginalName,
+            Check(File.Exists(Path.Combine(compilations, "Unknown date", "final.mp4")) && !first.Worker.Settings.PreserveOriginalName,
                 "Concurrent routes independently preserve original export filenames or use content hash filenames");
             Check(first.Worker.Status.Copied == 1 && manager.Status.Copied == 2 && manager.Status.Queued > 0,
                 "Final exports reach their own archive while the clip route waits through a 120-second Slow interval");
@@ -668,8 +675,8 @@ internal static class ArchiveChecks
             var second = restarted.Routes[1];
             write(Path.Combine(exports, "after-restart.mp4"), 2, 114);
             ArchiveChecks.Wait(() => second.Worker.Status.Copied == 1, 10000);
-            Check(Directory.GetFiles(compilations, "*.mp4").Length == 3 && Directory.GetFiles(clipsArchive, "*.mp4").Length == 1
-                && File.Exists(Path.Combine(compilations, "after-restart.mp4")),
+            Check(ArchivedClips(compilations).Length == 3 && ArchivedClips(clipsArchive).Length == 1
+                && File.Exists(Path.Combine(compilations, "Unknown date", "after-restart.mp4")),
                 "Restarted exports stay in the compilation archive and cached history does not duplicate copies");
             restarted.StopAllAsync(disableResume: true).GetAwaiter().GetResult();
         }
@@ -728,6 +735,7 @@ internal static class ArchiveChecks
         var timer = Stopwatch.StartNew();
         while (!predicate()) { if (timer.ElapsedMilliseconds > milliseconds) throw new Exception("Timed out waiting for Archive worker."); Thread.Sleep(50); }
     }
+    private static string[] ArchivedClips(string folder) => Directory.GetFiles(folder, "*.mp4", SearchOption.AllDirectories);
     private static string[] Snapshot(string folder) => Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Order(StringComparer.OrdinalIgnoreCase)
         .Select(p => p + ":" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(p)))).ToArray();
     private static void Check(bool condition, string message)

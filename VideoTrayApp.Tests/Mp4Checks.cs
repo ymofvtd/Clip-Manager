@@ -65,7 +65,8 @@ internal static class Mp4Checks
         var archive = ClipArchiver.Run(new ArchiveSettings { Sources = [source], Destination = destination, Speed = ArchiveSpeed.Fast, SettlingSeconds = 0 },
             Path.Combine(parent, "mp4-only-data"), extensions, progress, ct);
         Check(archive.Copied == 1 && archive.AlreadyArchived == 1 && archive.Errors.Count == 0
-            && Directory.GetFiles(destination).All(VideoFiles.IsMp4), "Archive publishes only MP4 copies from mixed-format sources");
+            && Directory.GetFiles(destination, "*", SearchOption.AllDirectories) is [var archived] && VideoFiles.IsMp4(archived),
+            "Archive publishes only MP4 copies from mixed-format sources");
         string batchDestination = Directory.CreateDirectory(Path.Combine(parent, "mp4-only-manual-batch")).FullName;
         ClipBatchPreparer.Prepare(source, batchDestination, TimeSpan.FromSeconds(2), extensions, progress, ct,
             candidates: [reference, Path.Combine(source, "ignored.mov")]);

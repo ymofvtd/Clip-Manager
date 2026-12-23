@@ -109,7 +109,8 @@ internal static class ClipBatchShuffler
                     || (File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
                 int before = paths.Count;
                 Scan(child);
-                if (ClipIdentifier.SamePath(folder, root) && (paths.Count > before
+                // Month folders supply clips, but must never receive a mix of unrelated months.
+                if (ClipIdentifier.SamePath(folder, root) && !ArchivePaths.IsMonthName(Path.GetFileName(child)) && (paths.Count > before
                     || System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(child), @"^batch_\d+$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)))
                     reusableFolders.Add(child);
             }

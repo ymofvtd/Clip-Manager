@@ -364,8 +364,10 @@ internal static class UxChecks
                 archivePage.RefreshStatus();
                 Check(finalWorker.Status.Copied == 1 && shell.Archive.Running && !removeRoute.Enabled,
                     "The native Archive page starts a second independent watcher and prevents removing a running route");
-                Check(finalWorker.Settings.PreserveOriginalName && File.Exists(Path.Combine(finalArchive, "export.mp4")),
+                Check(finalWorker.Settings.PreserveOriginalName && File.Exists(Path.Combine(finalArchive, "Unknown date", "export.mp4")),
                     "The Archive filename checkbox controls the actual filename of verified copies");
+                var organize = Descendants(archivePage).OfType<Button>().Single(b => b.Text == "Organize by month…");
+                Check(!organize.Enabled, "A running route cannot reorganize its archive");
                 routePicker.SelectedIndex = 0;
                 Check(!preserveArchiveNames.Checked, "Switching to the first route restores its own filename preference");
                 Descendants(archivePage).OfType<Button>().Single(b => b.Text == "Pause").PerformClick();
@@ -380,8 +382,44 @@ internal static class UxChecks
                 Application.DoEvents(); archivePage.RefreshStatus();
                 Check(!finalWorker.Running && shell.Archive.Running && !shell.Archives.Routes[1].Configuration.Settings.WatchContinuously,
                     "Native Stop persists only the selected route's stopped state and leaves the first archive running");
+                string loose = Path.Combine(finalArchive, "earlier.mp4");
+                MonthlyBatchChecks.WriteDated(loose, 7, 111, new(2026, 11, 10, 12, 0, 0, TimeSpan.Zero), write);
+                string moved = Path.Combine(finalArchive, "2026-11", "earlier.mp4");
+                void Organize(bool confirm)
+                {
+                    bool reviewed = false;
+                    using var timer = new System.Windows.Forms.Timer { Interval = 20 };
+                    timer.Tick += (_, _) =>
+                    {
+                        if (Application.OpenForms.OfType<ArchiveMonthReview>().FirstOrDefault() is not { } dialog) return;
+                        timer.Stop();
+                        var list = Descendants(dialog).OfType<FileContextList>().Single();
+                        reviewed = list.Rows is [{ Group: "2026-11", Action: "Move" } row] && row.Path == loose
+                            && row.Proposed == moved && list.Table.Height > 80 && File.Exists(loose) && !File.Exists(moved);
+                        if (!confirm) Capture(dialog, Path.Combine(images, "archive-month-review.png"));
+                        Descendants(dialog).OfType<Button>().Single(b => confirm ? b.Text.StartsWith("Move 1 reviewed") : b.Text == "Cancel").PerformClick();
+                    };
+                    timer.Start();
+                    var task = archivePage.OrganizeAsync();
+                    while (!task.IsCompleted) { Application.DoEvents(); Thread.Sleep(5); }
+                    task.GetAwaiter().GetResult();
+                    Check(reviewed, "Organize by month previews exact archive paths and the original creation month before moving");
+                }
+                Organize(false);
+                Check(File.Exists(loose) && !File.Exists(moved), "Closing the month preview leaves the old layout untouched");
+                Organize(true);
+                Check(!File.Exists(loose) && File.Exists(moved), "Confirmed organization moves the archived copy on the selected stopped route");
+                var monthPicker = Descendants(archivePage).OfType<ComboBox>().Single(c => c.AccessibleName == "Catalog month");
+                Descendants(archivePage).OfType<Button>().Single(b => b.Text == "Load archive details").PerformClick();
+                timeout.Restart();
+                while (!monthPicker.Enabled && timeout.ElapsedMilliseconds < 10000) { Application.DoEvents(); Thread.Sleep(5); }
+                monthPicker.SelectedItem = "2026-11";
+                var catalog = Descendants(archivePage).OfType<FileContextList>().Single(list => list.Table.Columns[0].HeaderText == "Month");
+                Check(monthPicker.Items.Count == 3 && catalog.Rows.Count == 1 && catalog.Rows.Single().Path == moved,
+                    "The month picker lists dated and undated clips separately and opens the updated archive path");
                 removeRoute.PerformClick();
-                Check(routePicker.Items.Count == 1 && shell.Archives.Routes.Count == 1 && Directory.GetFiles(finalArchive, "*.mp4").Length == 1,
+                Check(routePicker.Items.Count == 1 && shell.Archives.Routes.Count == 1 && Directory.GetFiles(finalArchive, "*.mp4", SearchOption.AllDirectories).Length == 2
+                    && !monthPicker.Enabled && catalog.Rows.Count == 0,
                     "Removing a stopped route keeps its verified compilation files");
                 var exit = (Task)typeof(MainShell).GetMethod("ExitAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(shell, [false])!;
                 while (!exit.IsCompleted) { Application.DoEvents(); Thread.Sleep(5); }

@@ -148,6 +148,8 @@ internal static class DateLookupChecks
         string indexPath = ArchiveIndex.IndexPath(data, destination);
         var index = ArchiveIndex.Load(indexPath, destination); var entry = index.Entries.Single(); var origin = entry.Sources.Single();
         string target = entry.Locations.Single();
+        Check(Path.GetDirectoryName(target) == Path.Combine(destination, "2025-03"),
+            "Hash filenames go into the original recording month even when archived years later");
         Check(entry.EmbeddedCreatedUtc == created && origin.OriginalName == "recording.mp4" && origin.Path == original
             && origin.SourceCreatedUtc == new DateTimeOffset(File.GetCreationTimeUtc(original))
             && origin.SourceModifiedUtc == new DateTimeOffset(File.GetLastWriteTimeUtc(original))

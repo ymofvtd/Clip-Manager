@@ -1,3 +1,9 @@
+# 2.2.21 Archive by creation month
+
+Archive now puts new verified copies in `YYYY-MM` folders using the embedded MP4 creation timestamp in local time. Filesystem and copy dates are ignored. New clips without a usable date go into `Unknown date`. **Catalog month** filters all pages by the same date.
+
+For earlier copies, stop the route and choose **Organize by month…**. Preview exact moves, optionally including older batches, then confirm. Undated files stay in place. The organizer preserves duplicates, handles filename conflicts and updates the catalog. Shuffle Batches can still move these clips into batches, but keeps month folders out of its list of output folders.
+
 # 2.2.20 Prepare Batch moves clips without backups
 
 Prepare Batch no longer creates backup copies, including when running older presets. Existing backups stay untouched. Cancellation and failure recovery still apply.

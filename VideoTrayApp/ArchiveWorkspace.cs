@@ -11,7 +11,10 @@ internal sealed class ArchiveWorkspace : UserControl
     private readonly Button removeRoute;
     private bool selectingRoute;
     private readonly string dataFolder;
-    private readonly JobController jobs;
+    private readonly MainShell shell;
+    private readonly CheckBox includeSubfolders = new() { AutoSize = true, Text = "Include clips from other subfolders" };
+    private readonly Button organize;
+    private readonly Label organizationStatus = DesktopTheme.Text("");
     private readonly Action stateChanged;
     private readonly SourceFolderList sources = new();
     private readonly PathPicker destination;
@@ -26,28 +29,29 @@ internal sealed class ArchiveWorkspace : UserControl
     private readonly Label warning = DesktopTheme.Text("");
     private readonly DetailsBox log = new() { Multiline = true, ReadOnly = true, Height = 160, ScrollBars = ScrollBars.Vertical };
     private readonly FileContextList pending = new();
-    private readonly FileContextList catalog = new();
+    private readonly FileContextList catalog = new(contextOnly: true);
+    private readonly ComboBox catalogMonth = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 145, AccessibleName = "Catalog month", Enabled = false };
     private readonly Button start, pause, resume, stop;
     private readonly TableLayoutPanel config;
     private int reconcileSeconds = 300;
     private bool loadingCatalog;
-    private ArchiveIndex? loadedCatalog;
+    private (ArchiveEntry Entry, string Location, string Month)[] loadedCatalog = [];
     private int catalogPage;
     private const int CatalogPageSize = 1000;
     private readonly Label catalogPageStatus = DesktopTheme.Text("Catalog has not been loaded.");
     private readonly Label capacity = DesktopTheme.Text("Destination capacity has not been checked.");
     private readonly Button previousPage, nextPage;
 
-    internal ArchiveWorkspace(ArchiveManager manager, string dataFolder, JobController jobs, UiPreferences preferences, Func<string> workingFolder, Action managePresets, Action stateChanged)
+    internal ArchiveWorkspace(MainShell shell, UiPreferences preferences, Func<string> workingFolder, Action managePresets, Action stateChanged)
     {
-        this.manager = manager; route = manager.Routes[0]; this.dataFolder = dataFolder; this.jobs = jobs;
+        this.shell = shell; manager = shell.Archives; route = manager.Routes[0]; dataFolder = shell.DataFolder;
         this.stateChanged = stateChanged;
         Font = DesktopTheme.BodyFont; Dock = DockStyle.Fill; SuspendLayout();
         destination = new("Archive destination — independent of the working folder", recent: preferences.RecentPaths);
         mode.Items.AddRange(["Run once", "Watch continuously", "Recheck all content once"]); mode.SelectedIndex = 0;
         speed.Items.AddRange(["Fast", "Slow"]); speed.SelectedIndex = 1;
         var page = DesktopTheme.Stack(); page.SuspendLayout();
-        DesktopTheme.Add(page, DesktopTheme.Text("Copy and verify clips. Sources and existing archive filenames stay untouched. Completed verified copies survive cancellation."));
+        DesktopTheme.Add(page, DesktopTheme.Text("Archive copies and verifies new clips by creation month. Stop the route to organize earlier copies by month."));
         removeRoute = DesktopTheme.Button("Remove route", () =>
         {
             try
@@ -103,8 +107,13 @@ internal sealed class ArchiveWorkspace : UserControl
             catch (Exception ex) { warning.Text = ex.Message; }
         })));
         DesktopTheme.Add(config, sources); DesktopTheme.Add(config, destination);
+        DesktopTheme.Add(config, DesktopTheme.Text(ArchivePaths.MonthHelp));
+        organize = DesktopTheme.Button("Organize by month…", async () => await OrganizeAsync());
+        DesktopTheme.Add(config, DesktopTheme.Actions(organize, includeSubfolders));
+        DesktopTheme.Add(config, DesktopTheme.Text("Preview moves for loose MP4s in this destination. Including subfolders also moves clips out of batches. Month folders, Unknown date, Backup and undated clips stay in place."));
+        DesktopTheme.Add(config, organizationStatus);
         DesktopTheme.Add(config, preserveOriginalName);
-        DesktopTheme.Add(config, DesktopTheme.Text("When checked, new copies keep the source filename; name conflicts add __1, __2, ... Existing archived clips keep their current names."));
+        DesktopTheme.Add(config, DesktopTheme.Text("When checked, copies keep their source names. Conflicts within a month add __1, __2, … Existing copies stay in place."));
         DesktopTheme.Add(config, DesktopTheme.Actions(DesktopTheme.Button("Check destination capacity", async () => await CheckCapacityAsync()), capacity));
         DesktopTheme.Add(config, DesktopTheme.Actions(DesktopTheme.Text("Mode"), mode, DesktopTheme.Text("Speed"), speed));
         var advanced = DesktopTheme.Stack(); advanced.Padding = new Padding(0); advanced.Visible = false;
@@ -126,13 +135,19 @@ internal sealed class ArchiveWorkspace : UserControl
         DesktopTheme.Add(page, warning); DesktopTheme.Add(page, status);
         DesktopTheme.Add(page, DesktopTheme.Text("Pending files and retry issues (bounded to 4,096 paths)")); DesktopTheme.Add(page, pending);
         DesktopTheme.Add(page, DesktopTheme.Text("Archive log — the latest 200 events")); DesktopTheme.Add(page, log);
-        DesktopTheme.Add(page, DesktopTheme.Button("Load archive details", async () => await LoadCatalogAsync()));
+        catalog.Table.Columns[0].HeaderText = "Month";
+        catalog.Table.Columns[0].Width = 95;
+        catalog.SetContextSummary("Select a clip to see its origin or open its folder.");
+        catalogMonth.SelectedIndexChanged += (_, _) => { catalogPage = 0; ShowCatalogPage(); };
+        DesktopTheme.Add(page, DesktopTheme.Actions(DesktopTheme.Button("Load archive details", async () => await LoadCatalogAsync()),
+            DesktopTheme.Text("Catalog month"), catalogMonth));
         DesktopTheme.Add(page, DesktopTheme.Text("Run once and Watch continuously skip verified clips after checking source and archive file metadata. Choose Recheck all content once for a full integrity check that reads every clip."));
         previousPage = DesktopTheme.Button("Previous catalog page", () => { catalogPage--; ShowCatalogPage(); });
         nextPage = DesktopTheme.Button("Next catalog page", () => { catalogPage++; ShowCatalogPage(); });
         previousPage.Enabled = nextPage.Enabled = false;
         DesktopTheme.Add(page, DesktopTheme.Actions(previousPage, nextPage, catalogPageStatus));
         DesktopTheme.Add(page, catalog);
+        destination.ValueChanged += (_, _) => { ClearCatalog(); organizationStatus.Text = ""; includeSubfolders.Checked = false; };
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true }; scroll.Controls.Add(page); Controls.Add(scroll); Controls.Add(commands);
         try
         {
@@ -160,8 +175,7 @@ internal sealed class ArchiveWorkspace : UserControl
     {
         routeName.Text = route.Configuration.Name;
         Apply(worker.Running ? worker.Settings : route.Configuration.Settings);
-        loadedCatalog = null; catalogPage = 0; catalog.SetRows([]);
-        catalogPageStatus.Text = "Catalog has not been loaded."; previousPage.Enabled = nextPage.Enabled = false;
+        ClearCatalog();
         capacity.Text = "Destination capacity has not been checked."; warning.Text = "";
         RefreshStatus();
     }
@@ -177,6 +191,7 @@ internal sealed class ArchiveWorkspace : UserControl
     internal void ReloadSelectedRoute() => ApplyRoute();
     internal void Apply(ArchiveSettings settings)
     {
+        includeSubfolders.Checked = false; organizationStatus.Text = "";
         sources.Paths = settings.Sources; destination.Value = settings.Destination;
         preserveOriginalName.Checked = settings.PreserveOriginalName;
         mode.SelectedIndex = settings.WatchContinuously ? 1 : settings.VerifyExistingContent ? 2 : 0;
@@ -211,7 +226,7 @@ internal sealed class ArchiveWorkspace : UserControl
             var snapshot = item.Worker.Status;
             return $"{item}: {DesktopTheme.StateLabel(snapshot.State)}; {snapshot.Queued} pending; {snapshot.Copied} copied → {item.Configuration.Settings.Destination}";
         }));
-        start.Enabled = !value.Running && !jobs.Busy; pause.Enabled = value.Running && !value.Paused;
+        organize.Enabled = start.Enabled = !value.Running && !shell.IsBusy; pause.Enabled = value.Running && !value.Paused;
         resume.Enabled = value.Running && value.Paused; stop.Enabled = value.Running;
         status.Text = $"{DesktopTheme.StateLabel(value.State)} • {value.Queued} pending • {value.Copied} copied and verified • {value.AlreadyArchived} already archived (content rechecked) • {value.Failed} failed/retrying\n" +
             $"Skipped unchanged (metadata checked, latest scan): {value.Unchanged}\n" +
@@ -222,31 +237,86 @@ internal sealed class ArchiveWorkspace : UserControl
         if (Visible) pending.SetRows(worker.Pending.Select(p => new ContextRow(p.Path, "", "Pending", p.Path,
             $"Attempt {p.Attempts}; next {p.NextAttempt.ToLocalTime():g}: {p.Reason}", Path.GetDirectoryName(p.Path)!, "", "")).ToArray(), reset: false);
     }
+    internal async Task OrganizeAsync()
+    {
+        if (shell.IsBusy || worker.Running || !Enabled) return;
+        string folder = destination.Value;
+        bool recursive = includeSubfolders.Checked;
+        try
+        {
+            manager.ValidateOrganization(route, folder, sources.Paths);
+            Enabled = false;
+            ArchiveMonthPlan? plan = null;
+            var preview = await shell.RunJobAsync("Organize archive by month — preview", folder, true, (progress, ct) =>
+            {
+                plan = ArchiveMonthPlan.Analyze(folder, dataFolder, recursive, progress, ct);
+                return new(plan.Moves.Count > 0 ? JobState.ReadyToReview : plan.Errors.Count > 0 ? JobState.CompletedWithIssues : JobState.Completed,
+                    plan.Summary + ClipIdentifier.FormatErrors(plan.Errors.ToList()));
+            });
+            await UiThread.Switch(this);
+            if (IsDisposed || preview is null || folder != destination.Value) return;
+            organizationStatus.Text = preview.Details;
+            if (preview.State != JobState.ReadyToReview || plan is null) return;
+            using var review = new ArchiveMonthReview(plan);
+            if (review.ShowDialog(shell) != DialogResult.OK)
+            {
+                organizationStatus.Text = "Preview closed. No archive files moved.";
+                return;
+            }
+            manager.ValidateOrganization(route, folder, sources.Paths);
+            var outcome = await shell.RunJobAsync("Organize archive by month", plan.Root, false, (progress, ct) =>
+                new(plan.Errors.Count > 0 ? JobState.CompletedWithIssues : JobState.Completed,
+                    plan.Execute(progress, ct) + ClipIdentifier.FormatErrors(plan.Errors.ToList())));
+            await UiThread.Switch(this);
+            if (IsDisposed || outcome is null) return;
+            ClearCatalog();
+            includeSubfolders.Checked = false;
+            organizationStatus.Text = outcome.Details;
+        }
+        catch (Exception ex) { if (!IsDisposed) organizationStatus.Text = ex.Message; }
+        finally { if (!IsDisposed) { Enabled = true; RefreshStatus(); } }
+    }
+    private void ClearCatalog()
+    {
+        loadedCatalog = [];
+        catalogMonth.Items.Clear(); catalogMonth.Enabled = false;
+        catalog.SetFilter(""); catalog.SetRows([]);
+        catalogPageStatus.Text = "Catalog has not been loaded."; previousPage.Enabled = nextPage.Enabled = false;
+    }
     private async Task LoadCatalogAsync()
     {
         if (loadingCatalog) return;
         loadingCatalog = true; string path = destination.Value; warning.Text = "Loading catalog…";
         try
         {
-            var index = await Task.Run(() => ArchiveIndex.Load(ArchiveIndex.IndexPath(dataFolder, path), path));
+            var locations = await Task.Run(() => ArchiveIndex.Load(ArchiveIndex.IndexPath(dataFolder, path), path).CatalogLocations().ToArray());
             await UiThread.Switch(this);
             if (IsDisposed || path != destination.Value) return;
-            loadedCatalog = index; catalogPage = 0; ShowCatalogPage(); warning.Text = "Catalog loaded. Only the displayed page is materialized for review.";
+            string? previousMonth = catalogMonth.SelectedItem as string;
+            loadedCatalog = locations;
+            catalogMonth.Items.Clear();
+            catalogMonth.Items.Add("All months");
+            foreach (string month in locations.Select(item => item.Month).Distinct().OrderBy(m => m == ArchivePaths.UnknownMonth).ThenByDescending(m => m, StringComparer.Ordinal))
+                catalogMonth.Items.Add(month);
+            catalogMonth.Enabled = locations.Length > 0;
+            catalogMonth.SelectedIndex = previousMonth is null ? 0 : Math.Max(0, catalogMonth.Items.IndexOf(previousMonth));
+            warning.Text = "Catalog loaded. Choose a month to filter across all pages.";
         }
         catch (Exception ex) { await UiThread.Switch(this); if (!IsDisposed) warning.Text = "Catalog could not be read: " + ex.Message; }
         finally { loadingCatalog = false; }
     }
     private void ShowCatalogPage()
     {
-        if (loadedCatalog is null) return;
-        int total = loadedCatalog.Entries.Sum(e => e.Locations.Count);
+        if (catalogMonth.SelectedIndex < 0) return;
+        string? month = catalogMonth.SelectedItem as string;
+        var locations = catalogMonth.SelectedIndex == 0 ? loadedCatalog : loadedCatalog.Where(item => item.Month == month);
+        int total = locations.Count();
         int count = Math.Max(1, (total + CatalogPageSize - 1) / CatalogPageSize);
         catalogPage = Math.Clamp(catalogPage, 0, count - 1);
-        var rows = loadedCatalog.Entries.SelectMany(e => e.Locations.Select(location => (e, location)))
-            .Skip(catalogPage * CatalogPageSize).Take(CatalogPageSize).Select(item => new ContextRow(item.location, "", "Indexed", item.location,
-                "Previous content identity: " + item.e.Identity.Hash, string.Join("; ", item.e.Sources.Select(s => s.RootLabel + " / " + s.OriginalName).Distinct()),
-                WorkflowWorkspace.Duration(item.e.Identity.Duration), WorkflowWorkspace.FormatSize(item.e.Identity.Size), Bytes: item.e.Identity.Size,
-                Identity: ArchiveIndex.OriginDetails(item.e), Created: item.e.EmbeddedCreatedUtc)).ToArray();
+        var rows = locations.Skip(catalogPage * CatalogPageSize).Take(CatalogPageSize).Select(item => new ContextRow(item.Location, item.Month, "Indexed", item.Location,
+            "Previous content identity: " + item.Entry.Identity.Hash, string.Join("; ", item.Entry.Sources.Select(s => s.RootLabel + " / " + s.OriginalName).Distinct()),
+            WorkflowWorkspace.Duration(item.Entry.Identity.Duration), WorkflowWorkspace.FormatSize(item.Entry.Identity.Size), Bytes: item.Entry.Identity.Size,
+            Identity: ArchiveIndex.OriginDetails(item.Entry), Created: item.Entry.EmbeddedCreatedUtc)).ToArray();
         catalog.SetRows(rows); catalogPageStatus.Text = $"Page {catalogPage + 1} of {count}; {total:N0} locations; up to {CatalogPageSize:N0} per page.";
         previousPage.Enabled = catalogPage > 0; nextPage.Enabled = catalogPage + 1 < count;
     }

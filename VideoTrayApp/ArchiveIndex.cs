@@ -34,6 +34,16 @@ internal sealed class ArchiveIndex
         LocationHints.Remove(path);
         foreach (var entry in Entries) entry.Locations.RemoveAll(location => ClipIdentifier.SamePath(location, path));
     }
+    internal ClipIdentity? CachedIdentity(string path, ArchiveFileStamp? stamp) =>
+        stamp is not null && LocationHints.TryGetValue(path, out var hint) && hint.Stamp == stamp
+        && FindEntry(hint.Identity)?.Locations.Contains(path, StringComparer.OrdinalIgnoreCase) == true
+            ? hint.Identity : null;
+
+    internal void RemoveLocations(HashSet<string> paths)
+    {
+        foreach (string path in paths) LocationHints.Remove(path);
+        foreach (var entry in Entries) entry.Locations.RemoveAll(paths.Contains);
+    }
     private ArchiveEntry GetEntry(ClipIdentity identity)
     {
         var entry = FindEntry(identity);
@@ -89,6 +99,7 @@ internal sealed class ArchiveIndex
     {
         // Build new locations before replacing the snapshot; cancelled scans keep the old index.
         var locations = new Dictionary<ClipIdentity, List<string>>();
+        var created = new Dictionary<ClipIdentity, DateTimeOffset>();
         var refreshedHints = new Dictionary<string, ArchiveFileHint>(StringComparer.OrdinalIgnoreCase);
         foreach (string file in ArchivePaths.Videos([Destination], extensions, errors, ct, checkpoint))
         {
@@ -97,13 +108,14 @@ internal sealed class ArchiveIndex
                 using var content = new ArchiveContent(file, limiter, ct);
                 var stamp = content.Stamp;
                 ClipIdentity identity;
-                if (!verifyContent && stamp is not null && LocationHints.TryGetValue(file, out var hint) && hint.Stamp == stamp
-                    && FindEntry(hint.Identity)?.Locations.Contains(file, StringComparer.OrdinalIgnoreCase) == true)
-                    identity = hint.Identity;
+                if (!verifyContent && CachedIdentity(file, stamp) is { } cached)
+                    identity = cached;
                 else
                 {
                     identity = content.Identity(ct, (done, total) => progress?.Report((int)(done * 100 / Math.Max(1, total)), 100,
                         $"Indexing {file}: {done:N0}/{total:N0} bytes"));
+                    if (FindEntry(identity)?.EmbeddedCreatedUtc is null && content.CreationTime(ct) is { } date)
+                        created[identity] = date;
                 }
                 // Cached candidates require matching protected-file stamps; full rechecks always hash.
                 if (stamp is not null) refreshedHints[file] = new(identity, stamp);
@@ -113,7 +125,7 @@ internal sealed class ArchiveIndex
             catch (OperationCanceledException) { throw; }
             catch (Exception ex) { errors.Add($"{file}: {ex.Message}"); }
         }
-        bool changed = LocationHints.Count != refreshedHints.Count
+        bool changed = created.Count > 0 || LocationHints.Count != refreshedHints.Count
             || refreshedHints.Any(pair => !LocationHints.TryGetValue(pair.Key, out var hint) || hint != pair.Value)
             || locations.Keys.Any(identity => FindEntry(identity) is null)
             || Entries.Any(entry => locations.TryGetValue(entry.Identity, out var paths)
@@ -125,6 +137,7 @@ internal sealed class ArchiveIndex
         {
             var entry = GetEntry(pair.Key);
             entry.Locations = pair.Value;
+            if (created.TryGetValue(pair.Key, out var date)) entry.EmbeddedCreatedUtc = date;
         }
         LocationHints = refreshedHints;
         return true;
@@ -155,13 +168,20 @@ internal sealed class ArchiveIndex
         catch (UnauthorizedAccessException) { }
         return false;
     }
-    internal void Record(ClipIdentity identity, string location, string source, IEnumerable<string> roots,
-        ArchiveFileStamp? sourceStamp = null, ArchiveFileStamp? locationStamp = null, DateTimeOffset? embeddedCreatedUtc = null,
-        DateTimeOffset? sourceCreatedUtc = null, DateTimeOffset? sourceModifiedUtc = null)
+    internal ArchiveEntry RecordLocation(ClipIdentity identity, string location, ArchiveFileStamp? locationStamp, DateTimeOffset? embeddedCreatedUtc)
     {
         var entry = GetEntry(identity);
         entry.EmbeddedCreatedUtc ??= embeddedCreatedUtc;
         if (!entry.Locations.Contains(location, StringComparer.OrdinalIgnoreCase)) entry.Locations.Add(location);
+        if (locationStamp is not null) LocationHints[location] = new(identity, locationStamp);
+        else LocationHints.Remove(location);
+        return entry;
+    }
+    internal void Record(ClipIdentity identity, string location, string source, IEnumerable<string> roots,
+        ArchiveFileStamp? sourceStamp = null, ArchiveFileStamp? locationStamp = null, DateTimeOffset? embeddedCreatedUtc = null,
+        DateTimeOffset? sourceCreatedUtc = null, DateTimeOffset? sourceModifiedUtc = null)
+    {
+        var entry = RecordLocation(identity, location, locationStamp, embeddedCreatedUtc);
         foreach (string root in roots.Where(root => ClipIdentifier.SamePath(root, Path.GetDirectoryName(source)!)))
         {
             int existing = entry.Sources.FindIndex(p => ClipIdentifier.SamePath(p.Path, source) && ClipIdentifier.SamePath(p.SourceRoot, root));
@@ -177,8 +197,16 @@ internal sealed class ArchiveIndex
         }
         if (sourceStamp is not null) SourceReceipts[source] = new(identity, sourceStamp);
         else SourceReceipts.Remove(source);
-        if (locationStamp is not null) LocationHints[location] = new(identity, locationStamp);
-        else LocationHints.Remove(location);
+    }
+
+    internal IEnumerable<(ArchiveEntry Entry, string Location, string Month)> CatalogLocations()
+    {
+        foreach (var entry in Entries)
+        {
+            string month = ArchivePaths.MonthName(entry.EmbeddedCreatedUtc);
+            foreach (string location in entry.Locations)
+                yield return (entry, location, month);
+        }
     }
 
     internal static string OriginDetails(ArchiveEntry entry) =>

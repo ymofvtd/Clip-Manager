@@ -49,6 +49,7 @@ internal sealed class ClipArchiver
             DateTime stamp = File.GetLastWriteTimeUtc(source);
             using var content = new ArchiveContent(source, limiter, ct);
             var sourceCreated = new DateTimeOffset(File.GetCreationTimeUtc(source));
+            var sourceModified = new DateTimeOffset(stamp);
             long size = content.Length;
             TimeSpan duration = content.Duration();
             DateTimeOffset? embeddedCreated = content.CreationTime(ct);
@@ -60,12 +61,14 @@ internal sealed class ClipArchiver
                 if (existing is not null)
                 {
                     RecheckSource();
-                    index.Record(identity, existing, source, settings.Sources, content.Stamp, keeper!.Stamp, embeddedCreated, sourceCreated, new DateTimeOffset(stamp));
+                    index.Record(identity, existing, source, settings.Sources, content.Stamp, keeper!.Stamp, embeddedCreated, sourceCreated, sourceModified);
                     index.Save(indexPath);
                     progress.SetIndeterminate($"Already archived (verified): {source}");
                     return new(ArchiveOutcome.AlreadyArchived, source);
                 }
             }
+            string monthFolder = ArchivePaths.MonthFolder(settings.Destination, embeddedCreated);
+            // Recovery owns exact partial paths in the root. Only publish verified files into the month.
             temporary = Path.Combine(settings.Destination, ".clipsmanager-" + Guid.NewGuid().ToString("N") + ".partial");
             index.OwnedPartials.Add(temporary);
             index.Save(indexPath);
@@ -87,23 +90,27 @@ internal sealed class ClipArchiver
                 throw new IOException("Copied clip failed size, SHA-256 or duration verification.");
             RecheckSource();
             ct.ThrowIfCancellationRequested();
-            string target = Path.Combine(settings.Destination, settings.PreserveOriginalName ? Path.GetFileName(source)
-                : identity.Hash.ToLowerInvariant() + Path.GetExtension(source).ToLowerInvariant());
             using var duplicateHandle = VerifiedLocation(identity, ct, out string? duplicate, progress);
             bool copied = duplicate is null;
+            string target;
             if (duplicate is not null) target = duplicate;
             else
             {
+                ActionPreset.ValidateFolder(settings.Destination);
+                Directory.CreateDirectory(monthFolder);
+                target = Path.Combine(monthFolder, settings.PreserveOriginalName ? Path.GetFileName(source)
+                    : identity.Hash.ToLowerInvariant() + Path.GetExtension(source).ToLowerInvariant());
                 int suffix = 0;
                 while (true)
                 {
                     ct.ThrowIfCancellationRequested();
+                    ActionPreset.ValidateFolder(monthFolder);
                     try { File.Move(temporary, target, false); break; }
                     catch (IOException) when (File.Exists(target) || Directory.Exists(target))
                     {
                         if (settings.PreserveOriginalName)
                         {
-                            target = Path.Combine(settings.Destination, $"{Path.GetFileNameWithoutExtension(source)}__{++suffix}{Path.GetExtension(source)}");
+                            target = Path.Combine(monthFolder, $"{Path.GetFileNameWithoutExtension(source)}__{++suffix}{Path.GetExtension(source)}");
                             continue;
                         }
                         occupiedContent = new ArchiveContent(target, limiter, ct);
@@ -115,7 +122,7 @@ internal sealed class ClipArchiver
             }
             progress.SetIndeterminate(copied ? $"Published verified copy: {target}" : $"Already archived (verified): {target}");
             index.Record(identity, target, source, settings.Sources, content.Stamp,
-                (occupiedContent ?? duplicateHandle ?? verification).Stamp, embeddedCreated, sourceCreated, new DateTimeOffset(stamp));
+                (occupiedContent ?? duplicateHandle ?? verification).Stamp, embeddedCreated, sourceCreated, sourceModified);
             index.Save(indexPath);
             return new(copied ? ArchiveOutcome.CopiedAndVerified : ArchiveOutcome.AlreadyArchived, source);
 

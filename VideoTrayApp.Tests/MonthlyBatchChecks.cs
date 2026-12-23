@@ -111,7 +111,7 @@ internal static class MonthlyBatchChecks
         string source = Directory.CreateDirectory(Path.Combine(parent, "monthly-ready-source")).FullName;
         string destination = Directory.CreateDirectory(Path.Combine(parent, "monthly-ready-archive")).FullName;
         string data = Directory.CreateDirectory(Path.Combine(parent, "monthly-ready-data")).FullName;
-        write(Path.Combine(source, "pending.mp4"), 3, 85);
+        WriteDated(Path.Combine(source, "pending.mp4"), 3, 85, new(2026, 11, 5, 12, 0, 0, TimeSpan.Zero), write);
         using var coordinator = new OperationCoordinator();
         using var worker = new ArchiveWorker(coordinator, MainShell.VideoExtensions, data);
         using (coordinator.ForegroundAsync().GetAwaiter().GetResult())
@@ -124,7 +124,7 @@ internal static class MonthlyBatchChecks
         var timeout = Stopwatch.StartNew();
         while (!worker.ReadyForMonthlyBatch)
         { if (timeout.ElapsedMilliseconds > 10000) throw new TimeoutException("Archive readiness timed out."); Thread.Sleep(10); }
-        Check(worker.Status.Copied == 1 && Directory.GetFiles(destination, "*.mp4").Length == 1,
+        Check(worker.Status.Copied == 1 && Directory.GetFiles(Path.Combine(destination, "2026-11"), "*.mp4").Length == 1,
             "Archive becomes ready for monthly selection only after source discovery and copying have finished");
         worker.StopAsync().GetAwaiter().GetResult();
     }
@@ -275,7 +275,7 @@ internal static class MonthlyBatchChecks
     }
     private static IEnumerable<Control> Descendants(Control root)
     { foreach (Control child in root.Controls) { yield return child; foreach (var descendant in Descendants(child)) yield return descendant; } }
-    private static void WriteDated(string path, uint seconds, byte content, DateTimeOffset created, Action<string, uint, byte> write)
+    internal static void WriteDated(string path, uint seconds, byte content, DateTimeOffset created, Action<string, uint, byte> write)
     {
         write(path, seconds, content); byte[] bytes = File.ReadAllBytes(path);
         BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(44), checked((uint)(created - new DateTimeOffset(1904, 1, 1, 0, 0, 0, TimeSpan.Zero)).TotalSeconds));

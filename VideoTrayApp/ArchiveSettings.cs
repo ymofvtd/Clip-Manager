@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace VideoTrayApp;
@@ -65,6 +66,24 @@ internal static class AtomicJson
 
 internal static class ArchivePaths
 {
+    internal const string UnknownMonth = "Unknown date";
+    internal const string MonthHelp = "New copies go into YYYY-MM folders using the MP4’s embedded creation date in local time. Clips without it go into “Unknown date”.";
+
+    internal static string MonthName(DateTimeOffset? embedded) =>
+        embedded?.ToLocalTime().ToString("yyyy-MM", CultureInfo.InvariantCulture) ?? UnknownMonth;
+
+    internal static bool IsMonthName(string? name) =>
+        string.Equals(name, UnknownMonth, StringComparison.OrdinalIgnoreCase)
+        || DateOnly.TryParseExact(name, "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+
+    internal static string MonthFolder(string destination, DateTimeOffset? embedded)
+    {
+        string folder = Path.Combine(destination, MonthName(embedded));
+        RejectLinks(folder);
+        if (File.Exists(folder)) throw new IOException($"A file blocks the archive month folder: {folder}");
+        return folder;
+    }
+
     internal static bool Contains(string root, string path)
     {
         string fullRoot = Path.GetFullPath(root);
@@ -81,7 +100,8 @@ internal static class ArchivePaths
     }
 
     internal static IEnumerable<string> Videos(IEnumerable<string> roots, ISet<string> extensions,
-        List<string> errors, CancellationToken ct, Action? checkpoint = null, bool recursive = true)
+        List<string> errors, CancellationToken ct, Action? checkpoint = null, bool recursive = true,
+        Func<string, bool>? includeSubfolder = null)
     {
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var folders = new Stack<string>(roots.Select(root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(root))).Reverse());
@@ -111,7 +131,10 @@ internal static class ArchivePaths
                     try { attributes = File.GetAttributes(path); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { errors.Add($"{path}: {ex.Message}"); continue; }
                     if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
-                    if ((attributes & FileAttributes.Directory) != 0) { if (recursive) folders.Push(path); }
+                    if ((attributes & FileAttributes.Directory) != 0)
+                    {
+                        if (recursive && (includeSubfolder is null || includeSubfolder(path))) folders.Push(path);
+                    }
                     else if (VideoFiles.IsMp4(path) && extensions.Contains(Path.GetExtension(path))) yield return path;
                 }
             }
